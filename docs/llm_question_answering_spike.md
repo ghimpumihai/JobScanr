@@ -1,7 +1,7 @@
 # Spike: LLM-Grounded Open-Ended Question Drafting & Human-in-the-Loop Fallback
 
 > **Issue Reference**: Linked to Issue #49 (ATS Submission Spike) & Issue #51 (Greenhouse/Lever Submitters)  
-> **Status**: INVESTIGATED & ARCHITECTED  
+> **Status**: INVESTIGATED & ARCHITECTED. **Superseded in part (2026-11-26)**: automated submission was dropped (see `.specify/constitution.md` §1.5), so drafts now feed remote fill plans (#59, `jobs/apply/fill_plan.py`) where the user reviews them and clicks Submit; the default model is `openai/gpt-oss-120b` (Llama 3.3 was retired by Groq). The `needs_review` → submit flow below is historical.  
 > **Target Downstream**: Issue #48 (Review Drawer UI) & Issue #53 (Application Queue Worker)
 
 ---

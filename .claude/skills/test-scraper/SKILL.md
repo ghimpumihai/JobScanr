@@ -18,16 +18,18 @@ Arguments provided by user: `$ARGUMENTS`
 2. **Run Targeted Unit Tests**:
    If testing a specific scraper (e.g., `ashby`, `greenhouse`, `lever`, `workday`, `smartrecruiters`, `teamtailor`, `google`):
    ```bash
-   python -m pytest tests/test_scrapers.py -k "$ARGUMENTS" -v
+   python -m pytest tests/test_$ARGUMENTS.py -v
    ```
+   Each platform has its own test file (`tests/test_ashby.py`, `tests/test_workday.py`, ...).
 
 3. **Dry-Run Full Pipeline Run**:
-   To test real extraction and matching against current configuration without side-effects:
+   To test real extraction and matching against current configuration without DB writes or email.
+   This still sends live requests to every ATS board, so ask before running it; narrow it with `--platforms`:
    ```bash
-   python -m jobs.scrape_and_notify --dry-run
+   python -m jobs.scrape_and_notify --dry-run --platforms $ARGUMENTS
    ```
 
 4. **Validate Live Endpoints (Optional / Prompt First)**:
    If the user specifically asks to test a live endpoint or company feed:
    - Ask for confirmation before hitting live ATS APIs if testing extensive company batches.
-   - For offline feed testing, check `fixtures/` or mock HTTP responses with `respx` / `pytest`.
+   - For offline feed testing, check `tests/fixtures/` or mock HTTP responses with `httpx.MockTransport`.

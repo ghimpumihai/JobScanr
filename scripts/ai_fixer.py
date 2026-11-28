@@ -168,8 +168,7 @@ UNSUPPORTED_ATS_KEYWORDS = [
 GROQ_MODELS = [
     os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"),
     "qwen/qwen3.8-27b",
-    "llama-3.3-70b-versatile",
-]
+]  # llama-3.3-70b-versatile was retired by Groq (404 on 2026-11-26)
 
 
 async def verify_ats(client: httpx.AsyncClient, platform: str, ident: str) -> tuple[bool, str]:

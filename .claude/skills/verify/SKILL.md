@@ -37,4 +37,9 @@ Run the following checks in sequence to verify code changes against repository s
    ```
    Executes fast test suite (omitting integration and network tests as configured in `pytest.ini`).
 
+6. **Web Tests** (when `web/` changed; CI runs them in the `web-test` job):
+   ```bash
+   cd web && npm test
+   ```
+
 Report results clearly, distinguishing between lint/format issues, typing errors, and test failures.

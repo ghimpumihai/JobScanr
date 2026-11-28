@@ -35,7 +35,9 @@ Once a day, a GitHub Actions cron wakes up and:
 └───────────────────────┘      └──────────────────────────┘
 ```
 
-You get **one email per day, maximum**. No account system, no UI, no server — just a script that runs itself for free.
+You get **one email per day, maximum**, personalized to your saved preferences. Workday boards are scanned on their own every 6 hours (`workday.yml`, so a slow or Cloudflare-challenged Workday never delays the digest); their matches are stored and go out in the next 06:00 digest.
+
+Matches also land in a **web portal** (`web/`, SvelteKit + Supabase Auth): an **Inbox** with *Inbox / Applied / Not interested / Closed* tabs, and **Settings** for search preferences, your CV, candidate details, saved answers and EEO answers. JobScanr never submits an application for you: you apply on the employer's site and mark it Applied. Allowlisted pilot users can also have a Greenhouse, Lever or Ashby form filled in a remote browser they watch, then click Submit themselves (spike, #129).
 
 ---
 
@@ -50,21 +52,21 @@ Only postings that survive *all* of these reach your inbox:
 | 🚫 **Excluded families** | frontend, mobile, security, data science, DevOps, QA… |
 | 🚫 **Seniority** | senior, staff, principal, lead, manager, director, head of, VP, architect |
 | ⏳ **Experience** | any `5+ years` style requirement anywhere in the posting |
-| 🌍 **Geography** | remote/Europe or one of ~19 hub cities |
+| 🌍 **Geography** | remote/Europe or one of the listed hub cities and countries |
 | 🛂 **Country restrictions** | *"must be based in the United States"* → rejected; *"right to work in the UK"* → fine |
 
-Everything is one editable dict in [`config.py`](config.py). Start noisy, tune from real digests.
+The defaults live in [`profile.json`](profile.json) (fallback: `DEFAULT_PROFILE` in [`config.py`](config.py); override the path with `PROFILE_PATH` or `--profile`). Each portal user's Settings are layered over those defaults. Start noisy, tune from real digests.
 
 ## Coverage
 
 | Platform | Companies | Notes |
 |----------|----------:|-------|
-| Greenhouse | 180 | clean public API |
-| Ashby | 107 | unauthenticated GraphQL, reverse-engineered from their SPA bundle |
-| Lever | 40 | simplest API of the four |
-| Workday | 25 | the CXS API: POST-only, `limit` capped at exactly 20, throttles with silent empty pages |
-| SmartRecruiters | 24 | public REST API (`/v1/companies/{id}/postings`) with on-demand description enrichment |
-| Teamtailor | 11 | public unauthenticated JSON Feed v1.1 (`/jobs.json`) with multi-city location parsing |
+| Workday | 1,634 | the CXS API: POST-only, `limit` capped at exactly 20, Cloudflare challenges per pod; scanned every 6 h by `workday.yml` |
+| Greenhouse | 906 | clean public API |
+| Ashby | 715 | unauthenticated GraphQL, reverse-engineered from their SPA bundle |
+| Lever | 323 | simplest API of the lot |
+| SmartRecruiters | 25 | public REST API (`/v1/companies/{id}/postings`) with on-demand description enrichment |
+| Teamtailor | 12 | public unauthenticated JSON Feed v1.1 (`/jobs.json`) with multi-city location parsing |
 | Google | 1 | custom HTML scraper |
 
 **~50,000+ live postings scanned per run.** Companies are onboarded probe-first — nothing enters the list until its feed is verified alive. Dead feeds (companies migrate ATS constantly) are dropped or re-discovered automatically.
@@ -73,7 +75,7 @@ Everything is one editable dict in [`config.py`](config.py). Start noisy, tune f
 
 ## Setup
 
-**Prerequisites:** Python 3.12, two free [Supabase](https://supabase.com) projects (production + staging), an SMTP account (Gmail App Password works), a GitHub repo.
+**Prerequisites:** Python 3.12 (Node 22 for the web portal), two free [Supabase](https://supabase.com) projects (production + staging), an SMTP account (Gmail App Password works), a GitHub repo.
 
 ```bash
 git clone https://github.com/ghimpumihai/JobScanr && cd JobScanr
@@ -83,18 +85,22 @@ cp .env.example .env          # fill in DATABASE_URL + SMTP values
 ```
 
 ```bash
+cd web && npm ci && npm run dev   # optional: the portal on :5173, reading the same root .env
+```
+
+```bash
 python -m scripts.apply_schema
 python -m seed.seed
 python -m jobs.scrape_and_notify --dry-run
 ```
 
-**Deploy:** add `DATABASE_URL`, `SMTP_*`, `DIGEST_EMAIL`, and optional `GROQ_API_KEY` (free, no credit card needed via [console.groq.com/keys](https://console.groq.com/keys) for AI-assisted self-healing link repair) as repository secrets → merge to `main` → the schedule takes over. That's the whole ops story.
+**Deploy:** create the `production` and `sync-db` GitHub environments and add `DATABASE_URL`, `SMTP_*`, `DIGEST_EMAIL`, and optional `GROQ_API_KEY` (free, no credit card needed via [console.groq.com/keys](https://console.groq.com/keys); used for AI-assisted link repair and drafted answers) as secrets. The remote-fill spike also needs the `SUPABASE_SERVICE_ROLE_KEY` secret and the `REMOTE_APPLY_USER_IDS` variable. Merge to `main` → the schedules take over. See [`.env.example`](.env.example) for every variable.
 
 ### Environment isolation
 
 | | production | staging | sync-db | sync-companies |
 |--|-----------|---------|---------|----------------|
-| trigger | cron (06:00 UTC) + dispatches from `main` | you, locally | push / merge to `main` | push / merge to `main` (after sync-db) |
+| trigger | cron (06:00 UTC digest, Workday every 6 h) + dispatches from `main` | you, locally | push / merge to `main` | push / merge to `main` (after sync-db) |
 | scope | live scrape & daily email digest | safe offline testing | database schema migration | company catalog DB sync |
 | CLI flag | *(default)* | `--staging` | `python -m scripts.apply_schema` | `python -m seed.seed` |
 | env file | `.env` | `.env.stage` | `.env` | `.env` |
@@ -115,13 +121,13 @@ python -m scripts.test_email --staging --limit 3
 
 When career URLs break (e.g. companies migrate ATS, rename boards, or shut down):
 1. **Deterministic Probing**: Checks redirects, known aliases, and Workday clusters.
-2. **AI Discovery & Web Search (`ai_fixer.py`)**: For unrecoverable feeds, searches DuckDuckGo across supported ATS domains (`greenhouse`, `ashby`, `lever`, `workday`, `smartrecruiters`, `teamtailor`) and uses Groq AI (Llama 3.3 70B / GPT-OSS) to analyze candidate boards.
+2. **AI Discovery & Web Search (`ai_fixer.py`)**: For unrecoverable feeds, searches DuckDuckGo across supported ATS domains (`greenhouse`, `ashby`, `lever`, `workday`, `smartrecruiters`, `teamtailor`) and uses Groq AI (GPT-OSS 120B, falling back to Qwen) to analyze candidate boards.
 3. **Live Verification Gate**: Candidate links must pass live ATS API validation (`verify_ats`) before acceptance.
 4. **Automated Pruning**: Companies confirmed to have migrated to unsupported platforms (Personio, BambooHR, Taleo, etc.) or defunct boards are queued for removal.
 5. **Strict PR Isolation**:
    - The fixer commits changes **only to `seed/companies.json`** inside an automated Pull Request (`bot/fix-links-...`).
    - The production database is **never touched** by the bot or PR branches.
-   - Once the PR is merged into `main`, GitHub Actions runs `python -m seed.seed` under the `sync-db` environment to update the database and cleanly cascade-delete pruned companies.
+   - Once the PR is merged into `main`, GitHub Actions runs `python -m seed.seed` (the `sync-companies` job, `sync-db` environment) to update the database and cleanly cascade-delete pruned companies.
 
 ---
 
@@ -129,15 +135,22 @@ When career URLs break (e.g. companies migrate ATS, rename boards, or shut down)
 
 ```
 scripts/
-  apply_schema.py          apply idempotent database schema (db/schema.sql)
-  scan_and_fix_links.py    self-healing repair pipeline (deterministic + AI triage)
-  ai_fixer.py              DuckDuckGo web search + Groq LLM discovery & verification
-  validate_companies.py    health-check every board (exit 1 if >5% dead)
-  discover_workday.py      find Workday coordinates via robots.txt
-  expansion_batch.py       probe candidate companies at scale
-  discover_ats.py          fingerprint a company's current ATS from its careers page
-  probe_candidates.py      recover renamed/migrated boards by alias probing
-  test_email.py            read-only digest previews (never mutates the DB)
+  apply_schema.py              apply idempotent database schema (db/schema.sql)
+  validate_seed_schema.py      offline schema check of seed/companies.json (CI gate)
+  scan_and_fix_links.py        self-healing repair pipeline (deterministic + AI triage)
+  ai_fixer.py                  DuckDuckGo web search + Groq LLM discovery & verification
+  validate_companies.py        health-check every board (exit 1 if >5% dead)
+  search_and_seed_companies.py find, verify and add companies on supported ATS platforms
+  harvest_companies.py         harvest candidate companies from open job boards and datasets
+  discover_workday.py          find Workday coordinates via robots.txt
+  expansion_batch.py           probe candidate companies at scale
+  discover_ats.py              fingerprint a company's current ATS from its careers page
+  probe_candidates.py          recover renamed/migrated boards by alias probing
+  test_email.py                digest previews from rows already in the DB (never mutates it)
+  migrate_to_multiuser.py      one-off: turn profile.json into database user 1
+  remote_apply_kill.py         kill switch: close every remote-fill browser session
+  spike_postings.py            pick sample postings for the remote-fill spike
+jobs/apply/fill_plan.py        build remote-fill plans and drafted answers (own digest.yml step)
 ```
 
 Adding a company: guess its identifiers → probe → verify → seed. Adding a Workday company whose careers URL you know takes one command.
@@ -172,6 +185,10 @@ Daily scraping, profile matching, database persistence, and email digest pipelin
 | `--dry-run` | `False` | Fetch and match jobs without writing to database or sending emails. |
 | `--staging` | `False` | Run against the staging database and environment (`.env.stage`). |
 | `--failures-file <path>` | `None` | Path to write structured failure details JSON for downstream self-healing. |
+| `--profile <path>` | `None` | Match against this profile JSON only, instead of the database users. |
+| `--platforms <list>` | `None` | Comma-separated: scrape only these platforms (e.g. `workday`). |
+| `--skip-platforms <list>` | `None` | Comma-separated: don't scrape these platforms. |
+| `--no-email` | `False` | Store jobs and matches but send no digest (the next digest run sends them). |
 
 ### `python -m seed.seed`
 Seeds `companies` table from `seed/companies.json` and prunes obsolete rows.
@@ -187,6 +204,10 @@ Preview digest emails without modifying the database.
 |------|---------|-------------|
 | `--limit <int>` | `5` | How many recent job postings to include in the preview digest. |
 | `--staging` | `False` | Read postings from the staging database (`.env.stage`). |
+| `--personalized` | `False` | Preview the personalized (per-user) digest. |
+| `--heartbeat` | `False` | Preview the zero-match heartbeat email. |
+| `--save-html <path>` | `""` | Save the rendered HTML to a file instead of sending it. |
+| `--simulate-volume <int>` | `0` | Simulate N jobs to preview the high-volume layout. |
 
 ### `python -m scripts.validate_companies`
 Validates that every company in `seed/companies.json` has an active public ATS feed. Exits with code 1 if >5% of feeds fail.
@@ -211,16 +232,17 @@ Searches, validates, and adds companies hosted on supported ATS platforms (Green
 
 Things we learned the hard way, now encoded as tests:
 
-- **Ashby soft-throttles** with HTTP 200 + null payloads instead of 429s. Every GraphQL call retries with backoff; Ashby gets its own slow concurrency lane.
+- **Ashby soft-throttles** with HTTP 200 + null payloads instead of 429s. Every GraphQL call retries with backoff; Ashby requests are serialized behind one lock with a 0.5 s pause.
+- **Workday's Cloudflare challenges per pod** (wd1, wd5, ...). Request starts are spaced 1 s apart per pod, and a challenged pod is left alone for a day. See [`docs/workday_cloudflare/README.md`](docs/workday_cloudflare/README.md).
 - **Workday's `limit` silently caps at 20.** Ask for more and it returns an *empty array* — indistinguishable from end-of-results. Pagination trusts nothing.
 - **Links must be deterministic.** Workday's API path returns raw JSON in a browser, and its detail endpoint intermittently blips — so human-facing URLs are constructed from listing data, never from a network response.
-- **Filter before persistence.** The database is an archive of matches only (~15 rows/day, not ~20,000), which keeps it tiny and makes dedup semantics obvious.
+- **Filter before persistence.** Only postings that match at least one user's profile are stored, not the ~50,000 scanned, which keeps the database tiny and makes dedup semantics obvious.
 - **Descriptions are scraped but never stored** — they're consumed in-memory during matching and discarded.
 
 ---
 
 <div align="center">
 
-Built for exactly one job seeker. If that's you: fork it, edit `config.py`, deploy in an afternoon.
+Started for exactly one job seeker. If that's you: fork it, edit `profile.json`, deploy in an afternoon.
 
 </div>
