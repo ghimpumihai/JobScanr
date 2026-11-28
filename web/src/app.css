@@ -212,6 +212,8 @@ a:hover { color: #ffffff; }
 .chrome { height: 38px; background: #e3e5e9; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 14px; font-size: 13px; color: #3a3f48; }
 .skel-light { display: block; border-radius: 6px; background: linear-gradient(90deg, #e3e5e9 25%, #eef0f3 50%, #e3e5e9 75%); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
 .helper { flex: 1 1 300px; max-width: 340px; display: flex; flex-direction: column; gap: 12px; position: sticky; top: 0; }
+/* A long panel (Needs you + drafts) scrolls on its own, so the live form stays in view beside it. */
+.helper { max-height: calc(100vh - 150px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #2a2e37 transparent; }
 .hcard { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 14px; border: 1px solid #2a2e37; background: #15171c; }
 .hhead { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 800; }
 .hnote { margin: 0; font-size: 13px; line-height: 1.55; color: #9aa3b2; }
@@ -294,7 +296,7 @@ a:hover { color: #ffffff; }
   .secs .sec { width: auto; flex: none; height: 36px; padding: 0 14px; gap: 8px; justify-content: center; border: 1px solid #2a2e37; border-radius: 999px; font-size: 14px; white-space: nowrap; }
   .secs .sec[aria-selected='true'] { background: #ffffff; border-color: #ffffff; color: #0c0d10; }
   .panel { flex: 1 1 100%; }
-  .helper { max-width: none; position: static; flex-basis: 100%; }
+  .helper { max-width: none; position: static; flex-basis: 100%; max-height: none; overflow: visible; }
 }
 @media (max-width: 760px) {
   .app { flex-direction: column; height: auto; min-height: 100vh; min-height: 100dvh; overflow: visible; padding-bottom: 64px; }
