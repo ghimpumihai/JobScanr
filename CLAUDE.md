@@ -7,8 +7,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```bash
 # Testing (unit tests skip network and DB integration by default via pytest.ini)
 python -m pytest tests/
-python -m pytest tests/test_scrapers.py -k "test_ashby"   # single test / filter
+python -m pytest tests/test_ashby.py -k "throttle"        # single file / filter (one test file per scraper)
 python -m pytest tests/ -v --cov=.                        # with coverage
+
+# Web app (SvelteKit, in web/; reads the repo-root .env via envDir)
+cd web && npm test                                        # node --test tests/*.test.mjs (as in CI)
+cd web && npm run check                                   # svelte-check type check
+cd web && npm run dev                                     # dev server on :5173
 
 # Linting, formatting & type checking
 ruff check .                                              # lint check
@@ -32,7 +37,7 @@ python -m scripts.test_email --limit 5                    # preview email digest
 - **Environment Isolation**: Production uses `.env` (`DATABASE_URL`, `DIGEST_EMAIL`); staging uses `.env.stage` (`DATABASE_URL_STAGING`, `DIGEST_EMAIL_TEST`). Use `--staging` flag or `DB_ENV=staging`.
 - **Scraper Concurrency & Rate Limits**:
   - Fast platforms (Greenhouse, Lever, SmartRecruiters, Teamtailor) use a 30-worker semaphore.
-  - Workday has no worker pool: request starts are spaced 1 s apart per pod (wd1, wd5, ...), and a pod that answers with a Cloudflare challenge gets no requests for 1 day. Identifiers must follow `tenant|wdN|site` format.
+  - Workday has no worker pool: request starts are spaced 1 s apart per pod (wd1, wd5, ...), and a pod that answers with a Cloudflare challenge gets no requests for 1 day. Identifiers must follow `tenant|wdN|site` format. Workday is scanned by its own workflow (`workday.yml`, every 6 h, `--platforms workday --no-email`); the 06:00 `digest.yml` run uses `--skip-platforms workday` and emails the Workday matches already stored.
   - Ashby uses a serialized pacing lock (`asyncio.Lock()` with 0.5s pause) to avoid 429 rate limits and GraphQL drops.
 - **Job Description Storage**: Job descriptions are never persisted to PostgreSQL (to save space). They are inspected in-memory during matching. Ashby and SmartRecruiters list endpoints omit descriptions; full descriptions are fetched lazily in `jobs/enrich.py` only for candidates passing title/location pre-filtering.
 - **Safety Circuit Breakers**:

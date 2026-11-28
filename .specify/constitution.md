@@ -17,7 +17,7 @@ Every feature, plan, and pull request must strictly comply with the following in
 
 ### 1.2 In-Memory PDF Lifecycle & CV Storage (Zero-Disk Storage)
 - **Zero Temporary Disk Writes**: Authentic candidate resumes (.pdf, .docx, .doc) retrieved from Supabase Storage (`jobs/apply/cv_storage.py`) must be loaded and processed directly in memory (`io.BytesIO`).
-- **Direct Multipart Streaming**: File uploads to ATS endpoints (Greenhouse, Lever) must stream directly from the in-memory buffer. Temporary files on disk (`/tmp`, workspace root) are prohibited to ensure stateless execution and candidate data privacy.
+- **In-Memory Use Only**: Every consumer of CV bytes works from the in-memory buffer: fill-plan CV text extraction (`jobs/apply/fill_plan.py`), remote fill's file input (`setInputFiles` with a buffer in `web/src/lib/server/remoteApply/fill.ts`), and any future submitter's multipart upload. Temporary files on disk (`/tmp`, workspace root) are prohibited to ensure stateless execution and candidate data privacy.
 
 ### 1.3 Job Description Storage
 - **No Description Persistence in Database**: Job descriptions are never stored in the PostgreSQL database to conserve storage. They are inspected in-memory during scraping, matching, and enrichment.
