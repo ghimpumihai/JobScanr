@@ -43,6 +43,7 @@ python -m scripts.test_email --limit 5                    # preview email digest
 - **Safety Circuit Breakers**:
   - `scrape_and_notify.py` aborts if company scrape failures exceed 20% (`FAILURE_RATE_LIMIT = 0.2`).
   - `scan_and_fix_links.py` caps pruning defunct companies at 15% (`--max-remove-pct 0.15`).
+  - `seed.seed` prunes nothing when more than 15% of companies would go (`--max-remove-pct 0.15`).
 
 ## Spec-Driven Development (SDD) Workflow
 

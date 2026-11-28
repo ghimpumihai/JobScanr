@@ -25,7 +25,13 @@ def main() -> int:
     setup_logging()
     parser = argparse.ArgumentParser(description="Seed companies table from seed/companies.json.")
     parser.add_argument("--staging", action="store_true", help="use staging environment (.env.stage)")
-    _ = parser.parse_args()
+    parser.add_argument(
+        "--max-remove-pct",
+        type=float,
+        default=0.15,
+        help="prune nothing if more than this share of companies would be removed (default 0.15)",
+    )
+    args = parser.parse_args()
 
     companies = json.loads(SEED_FILE.read_text())
     written = queries.upsert_companies(companies)
@@ -33,7 +39,7 @@ def main() -> int:
     # Prune obsolete rows not present in seed/companies.json (e.g. ATS migrations or dropped boards)
     valid_keys = {(c["ats_platform"], c["ats_identifier"]) for c in companies}
     try:
-        pruned = queries.prune_obsolete_companies(valid_keys)
+        pruned = queries.prune_obsolete_companies(valid_keys, args.max_remove_pct)
         for p in pruned:
             logger.info(
                 "Pruning obsolete company from DB: %s (%s/%s)", p["name"], p["ats_platform"], p["ats_identifier"]

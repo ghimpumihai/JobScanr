@@ -1,31 +1,22 @@
-"""Unit tests for ATS submitters (Base, Greenhouse, Lever, and ManualApply).
-
-Tests question schema parsing, profile mapping heuristics, multipart form assembly,
-and error/captcha classification using in-memory mock transports.
-"""
+"""Unit tests for the screening question mapper and the Greenhouse question schema reader."""
 
 from __future__ import annotations
 
 import asyncio
-import io
 
 import httpx
 import pytest
 
-from jobs.apply import (
-    GreenhouseSubmitter,
-    LeverSubmitter,
-    ManualApplySubmitter,
+from jobs.apply.base import (
     QuestionOption,
     QuestionType,
     ScreeningQuestion,
+    _match_select_option,
     get_candidate_names,
     get_candidate_phone,
-    get_submitter,
     map_screening_question,
 )
-from jobs.apply.base import _match_select_option
-from jobs.apply.greenhouse import extract_greenhouse_identifiers
+from jobs.apply.greenhouse import GreenhouseSubmitter, extract_greenhouse_identifiers
 from models import JobPosting, User
 
 
@@ -71,20 +62,6 @@ def sample_greenhouse_posting() -> JobPosting:
         "description": "Build high scale APIs.",
         "ats_identifier": "stripe",
         "ats_platform": "greenhouse",
-    }
-
-
-@pytest.fixture
-def sample_lever_posting() -> JobPosting:
-    return {
-        "external_id": "4b0e8e4a-1111-2222-3333-444455556666",
-        "title": "Infrastructure Engineer",
-        "location": "Remote",
-        "department": "Infrastructure",
-        "url": "https://jobs.lever.co/netflix/4b0e8e4a-1111-2222-3333-444455556666",
-        "description": "Cloud platform systems.",
-        "ats_identifier": "netflix",
-        "ats_platform": "lever",
     }
 
 
@@ -370,41 +347,6 @@ def test_greenhouse_parses_the_compliance_questions():
 # ============================================================================
 
 
-def test_get_submitter_factory():
-    assert isinstance(get_submitter("greenhouse"), GreenhouseSubmitter)
-    assert isinstance(get_submitter("lever"), LeverSubmitter)
-    assert isinstance(get_submitter("ashby"), ManualApplySubmitter)
-    assert isinstance(get_submitter("smartrecruiters"), ManualApplySubmitter)
-    assert isinstance(get_submitter("workday"), ManualApplySubmitter)
-
-
-def test_manual_apply_submitter(sample_user: User):
-    async def run():
-        posting: JobPosting = {
-            "external_id": "ashby-123",
-            "title": "Staff Engineer",
-            "location": "Remote",
-            "department": "Platform",
-            "url": "https://jobs.ashbyhq.com/example/123",
-            "description": "Ashby job.",
-            "ats_platform": "ashby",
-        }
-        submitter = ManualApplySubmitter()
-        questions = await submitter.fetch_questions(posting)
-        assert questions == []
-
-        preview = submitter.map_and_validate_payload(sample_user, posting, questions)
-        assert preview.status == "manual_apply"
-        assert "ashby" in str(preview.reason).lower()
-
-        stream = io.BytesIO(b"%PDF-mock")
-        resp = await submitter.submit(sample_user, posting, {}, stream, "resume.pdf")
-        assert resp.status == "manual_apply"
-        assert resp.redirect_url == "https://jobs.ashbyhq.com/example/123"
-
-    asyncio.run(run())
-
-
 # ============================================================================
 # 3. Greenhouse Submitter Tests
 # ============================================================================
@@ -504,145 +446,6 @@ def test_greenhouse_fetch_job_refuses_json_that_is_not_an_object(sample_greenhou
         asyncio.run(run())
 
 
-def test_greenhouse_map_payload_success(sample_user: User, sample_greenhouse_posting: JobPosting):
-    submitter = GreenhouseSubmitter()
-    questions = [
-        ScreeningQuestion(
-            id=104,
-            label="Are you legally authorized to work in the United States?",
-            question_type=QuestionType.SINGLE_SELECT,
-            required=True,
-            raw_field_name="question_104",
-            options=[QuestionOption(id="1", label="Yes"), QuestionOption(id="2", label="No")],
-        ),
-        ScreeningQuestion(
-            id=105,
-            label="Will you now or in the future require visa sponsorship?",
-            question_type=QuestionType.SINGLE_SELECT,
-            required=True,
-            raw_field_name="question_105",
-            options=[QuestionOption(id="3", label="Yes"), QuestionOption(id="4", label="No")],
-        ),
-    ]
-
-    res = submitter.map_and_validate_payload(sample_user, sample_greenhouse_posting, questions)
-    assert res.status == "ready"
-    assert res.payload["first_name"] == "Jane"
-    assert res.payload["last_name"] == "Doe"
-    assert res.payload["email"] == "jane.doe@example.com"
-    assert res.payload["phone"] == "+1-555-0199"
-    assert res.payload["question_104"] == "1"
-    assert res.payload["question_105"] == "4"
-    assert res.unmapped_questions == []
-
-
-def test_greenhouse_map_payload_unmapped_required(sample_user: User, sample_greenhouse_posting: JobPosting):
-    submitter = GreenhouseSubmitter()
-    questions = [
-        ScreeningQuestion(
-            id=999,
-            label="Please write an essay describing your favorite distributed consensus algorithm.",
-            question_type=QuestionType.LONG_TEXT,
-            required=True,
-            raw_field_name="question_999",
-        )
-    ]
-    res = submitter.map_and_validate_payload(sample_user, sample_greenhouse_posting, questions)
-    assert res.status == "needs_review"
-    assert len(res.unmapped_questions) == 1
-    assert res.unmapped_questions[0].id == 999
-
-
-def test_greenhouse_map_payload_captcha_detected(sample_user: User, sample_greenhouse_posting: JobPosting):
-    submitter = GreenhouseSubmitter()
-    questions = [
-        ScreeningQuestion(
-            id=888,
-            label="reCAPTCHA challenge",
-            question_type=QuestionType.SHORT_TEXT,
-            required=True,
-            raw_field_name="g-recaptcha-response",
-        )
-    ]
-    res = submitter.map_and_validate_payload(sample_user, sample_greenhouse_posting, questions)
-    assert res.status == "manual_apply"
-    assert res.reason == "captcha_blocked"
-
-
-def test_greenhouse_submit_success(sample_user: User, sample_greenhouse_posting: JobPosting):
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/v1/boards/stripe/jobs/123456"
-        assert request.method == "POST"
-        assert "multipart/form-data" in request.headers.get("content-type", "")
-        body = request.read().decode("latin1")
-        assert 'name="resume"' in body
-        assert 'name="first_name"' in body
-        assert "Jane" in body
-        return httpx.Response(200, json={"id": 987654, "redirect": "https://boards.greenhouse.io/stripe/thanks"})
-
-    async def run():
-        transport = httpx.MockTransport(handler)
-        async with httpx.AsyncClient(transport=transport) as http:
-            submitter = GreenhouseSubmitter(client=http)
-            payload = {"first_name": "Jane", "last_name": "Doe", "email": "jane@example.com"}
-            stream = io.BytesIO(b"%PDF-mock-resume-bytes")
-            return await submitter.submit(
-                sample_user, sample_greenhouse_posting, payload, stream, "Jane_Doe_Resume.pdf"
-            )
-
-    resp = asyncio.run(run())
-    assert resp.status == "submitted"
-    assert resp.external_application_id == "987654"
-    assert resp.redirect_url == "https://boards.greenhouse.io/stripe/thanks"
-
-
-def test_greenhouse_submit_captcha_fallback(sample_user: User, sample_greenhouse_posting: JobPosting):
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(400, json={"error": "Captcha verification is required for this board"})
-
-    async def run():
-        transport = httpx.MockTransport(handler)
-        async with httpx.AsyncClient(transport=transport) as http:
-            submitter = GreenhouseSubmitter(client=http)
-            stream = io.BytesIO(b"%PDF-mock")
-            return await submitter.submit(sample_user, sample_greenhouse_posting, {}, stream, "resume.pdf")
-
-    resp = asyncio.run(run())
-    assert resp.status == "manual_apply"
-    assert resp.reason == "captcha_blocked"
-
-
-def test_greenhouse_submit_404_closed(sample_user: User, sample_greenhouse_posting: JobPosting):
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(404, text="Job not found")
-
-    async def run():
-        transport = httpx.MockTransport(handler)
-        async with httpx.AsyncClient(transport=transport) as http:
-            submitter = GreenhouseSubmitter(client=http)
-            stream = io.BytesIO(b"%PDF-mock")
-            return await submitter.submit(sample_user, sample_greenhouse_posting, {}, stream, "resume.pdf")
-
-    resp = asyncio.run(run())
-    assert resp.status == "stale_closed"
-    assert resp.reason == "job_closed"
-
-
-def test_greenhouse_preview_submission(sample_user: User, sample_greenhouse_posting: JobPosting):
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=SAMPLE_GH_JOB_QUESTIONS)
-
-    async def run():
-        transport = httpx.MockTransport(handler)
-        async with httpx.AsyncClient(transport=transport) as http:
-            submitter = GreenhouseSubmitter(client=http)
-            return await submitter.preview_submission(sample_user, sample_greenhouse_posting)
-
-    preview = asyncio.run(run())
-    assert preview.status == "ready"
-    assert preview.payload["first_name"] == "Jane"
-
-
 # ============================================================================
 # 4. Lever Submitter Tests
 # ============================================================================
@@ -682,122 +485,6 @@ SAMPLE_LEVER_JOB_DATA = {
 }
 
 
-def test_lever_fetch_questions(sample_lever_posting: JobPosting):
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/v0/postings/netflix/4b0e8e4a-1111-2222-3333-444455556666"
-        assert request.url.params.get("mode") == "json"
-        return httpx.Response(200, json=SAMPLE_LEVER_JOB_DATA)
-
-    async def run():
-        transport = httpx.MockTransport(handler)
-        async with httpx.AsyncClient(transport=transport) as http:
-            submitter = LeverSubmitter(client=http)
-            return await submitter.fetch_questions(sample_lever_posting)
-
-    questions = asyncio.run(run())
-    assert len(questions) == 2
-    assert questions[0].raw_field_name == "cards[card_auth][fld_1]"
-    assert questions[0].required is True
-    assert len(questions[0].options) == 2
-
-
-def test_lever_map_payload_success(sample_user: User, sample_lever_posting: JobPosting):
-    submitter = LeverSubmitter()
-    questions = [
-        ScreeningQuestion(
-            id="card_auth_fld_1",
-            label="Are you legally authorized to work in the US?",
-            question_type=QuestionType.SINGLE_SELECT,
-            required=True,
-            raw_field_name="cards[card_auth][fld_1]",
-            options=[QuestionOption(id="yes", label="Yes"), QuestionOption(id="no", label="No")],
-        )
-    ]
-    res = submitter.map_and_validate_payload(sample_user, sample_lever_posting, questions)
-    assert res.status == "ready"
-    assert res.payload["name"] == "Jane Doe"
-    assert res.payload["email"] == "jane.doe@example.com"
-    assert res.payload["phone"] == "+1-555-0199"
-    assert res.payload["org"] == "Acme Corp"
-    assert res.payload["urls[LinkedIn]"] == "https://linkedin.com/in/janedoe"
-    assert res.payload["consent[data-retention]"] == "true"
-    assert res.payload["cards[card_auth][fld_1]"] == "yes"
-
-
-def test_lever_map_payload_unmapped_required(sample_user: User, sample_lever_posting: JobPosting):
-    submitter = LeverSubmitter()
-    questions = [
-        ScreeningQuestion(
-            id="c_custom",
-            label="What is your deep learning thesis topic?",
-            question_type=QuestionType.LONG_TEXT,
-            required=True,
-            raw_field_name="cards[custom_card][thesis]",
-        )
-    ]
-    res = submitter.map_and_validate_payload(sample_user, sample_lever_posting, questions)
-    assert res.status == "needs_review"
-    assert len(res.unmapped_questions) == 1
-
-
-def test_lever_submit_success(sample_user: User, sample_lever_posting: JobPosting):
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/v0/postings/netflix/4b0e8e4a-1111-2222-3333-444455556666"
-        assert request.method == "POST"
-        body = request.read().decode("latin1")
-        assert 'name="resume"' in body
-        assert 'name="name"' in body
-        assert "Jane Doe" in body
-        return httpx.Response(
-            200, json={"ok": True, "applicationId": "lever-app-777", "redirect": "https://netflix.com/thanks"}
-        )
-
-    async def run():
-        transport = httpx.MockTransport(handler)
-        async with httpx.AsyncClient(transport=transport) as http:
-            submitter = LeverSubmitter(client=http)
-            payload = {"name": "Jane Doe", "email": "jane@example.com"}
-            stream = io.BytesIO(b"%PDF-mock-lever-bytes")
-            return await submitter.submit(sample_user, sample_lever_posting, payload, stream, "Jane_Resume.pdf")
-
-    resp = asyncio.run(run())
-    assert resp.status == "submitted"
-    assert resp.external_application_id == "lever-app-777"
-    assert resp.redirect_url == "https://netflix.com/thanks"
-
-
-def test_lever_submit_captcha_fallback(sample_user: User, sample_lever_posting: JobPosting):
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(400, json={"ok": False, "error": "reCAPTCHA verification failed"})
-
-    async def run():
-        transport = httpx.MockTransport(handler)
-        async with httpx.AsyncClient(transport=transport) as http:
-            submitter = LeverSubmitter(client=http)
-            stream = io.BytesIO(b"%PDF-mock")
-            return await submitter.submit(sample_user, sample_lever_posting, {}, stream, "resume.pdf")
-
-    resp = asyncio.run(run())
-    assert resp.status == "manual_apply"
-    assert resp.reason == "captcha_blocked"
-
-
-def test_lever_submit_404_closed(sample_user: User, sample_lever_posting: JobPosting):
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(404, json={"ok": False, "error": "Posting not found"})
-
-    async def run():
-        transport = httpx.MockTransport(handler)
-        async with httpx.AsyncClient(transport=transport) as http:
-            submitter = LeverSubmitter(client=http)
-            stream = io.BytesIO(b"%PDF-mock")
-            return await submitter.submit(sample_user, sample_lever_posting, {}, stream, "resume.pdf")
-
-    resp = asyncio.run(run())
-    assert resp.status == "stale_closed"
-    assert resp.reason == "posting_closed"
-
-
 def test_match_select_option_word_boundaries():
     options = [
         QuestionOption(id="1", label="Not authorized to work"),
@@ -826,27 +513,6 @@ def test_extract_greenhouse_identifiers_embed_url():
     assert job_id == "998877"
 
 
-def test_greenhouse_submit_preserves_multiselect_lists(sample_user: User, sample_greenhouse_posting: JobPosting):
-    def handler(request: httpx.Request) -> httpx.Response:
-        body = request.read().decode("latin1")
-        # Ensure list items were passed individually and not as a python repr "['opt_a', 'opt_b']"
-        assert "opt_a" in body
-        assert "opt_b" in body
-        assert "['opt_a'" not in body
-        return httpx.Response(200, json={"id": 111, "redirect": None})
-
-    async def run():
-        transport = httpx.MockTransport(handler)
-        async with httpx.AsyncClient(transport=transport) as http:
-            submitter = GreenhouseSubmitter(client=http)
-            payload = {"skills[]": ["opt_a", "opt_b"]}
-            stream = io.BytesIO(b"%PDF-mock")
-            return await submitter.submit(sample_user, sample_greenhouse_posting, payload, stream, "resume.pdf")
-
-    resp = asyncio.run(run())
-    assert resp.status == "submitted"
-
-
 def _q(label, qtype=QuestionType.SHORT_TEXT, options=None):
     return ScreeningQuestion(id="q1", label=label, question_type=qtype, required=True, options=options or [])
 
@@ -873,24 +539,3 @@ def test_linkedin_in_a_how_did_you_hear_question_is_not_answered_with_a_url():
     select = _q("LinkedIn", QuestionType.SINGLE_SELECT, [QuestionOption(id=1, label="Yes")])
     assert map_screening_question(select, user) == (None, False)
     assert map_screening_question(_q("LinkedIn Profile"), user) == ("https://linkedin.com/in/jane", True)
-
-
-@pytest.mark.parametrize(
-    "exc, reason",
-    [(httpx.ConnectError("refused"), "connect_error"), (httpx.ReadTimeout("sent, no answer"), "network_error")],
-)
-@pytest.mark.parametrize("submitter_cls", [GreenhouseSubmitter, LeverSubmitter])
-def test_submit_tells_connect_failures_from_unconfirmed_sends(
-    submitter_cls, exc, reason, sample_user: User, sample_greenhouse_posting: JobPosting
-):
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise exc
-
-    async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-            return await submitter_cls(client=http).submit(
-                sample_user, sample_greenhouse_posting, {"first_name": "Jane"}, io.BytesIO(b"%PDF-1.4"), "cv.pdf"
-            )
-
-    resp = asyncio.run(run())
-    assert resp.status == "failed" and resp.reason == reason

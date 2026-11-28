@@ -334,6 +334,7 @@ async def test_run_pipeline_multiuser_flow():
         patch("db.queries.get_active_users", return_value=users),
         patch("db.queries.upsert_jobs") as mock_upsert,
         patch("db.queries.delete_stale_jobs", return_value=0),
+        patch("db.queries.touch_seen_jobs", return_value=0),
         patch("db.queries.close_unlisted_applications", return_value=0) as mock_close,
         patch("db.queries.upsert_user_matches") as mock_upsert_matches,
         patch("db.queries.stage_user_applications") as mock_stage_apps,
@@ -405,6 +406,9 @@ async def test_run_pipeline_one_bad_user_does_not_stop_the_others():
     good = {"id": 1, "email": "good@example.com", "profile_filters": {"titles": ["software engineer"]}}
     # Missing keys fall back to the default profile; non-string items used to raise TypeError.
     broken = {"id": 2, "email": "broken@example.com", "profile_filters": {"titles": [123]}}
+    # Users can write profile_filters with the public key: these used to crash the whole run before matching.
+    not_a_dict = {"id": 3, "email": "list@example.com", "profile_filters": [1]}
+    not_a_list = {"id": 4, "email": "int@example.com", "profile_filters": {"locations": 5, "eligible_regions": 5}}
     sends: list[str] = []
 
     def fake_send(user, unnotified, activity=None, boards=None):
@@ -432,9 +436,10 @@ async def test_run_pipeline_one_bad_user_does_not_stop_the_others():
         patch("db.queries.get_workday_pod_backoff", return_value={}),
         patch("db.queries.save_workday_board_states"),
         patch("db.queries.save_workday_pod_backoff"),
-        patch("db.queries.get_active_users", return_value=[good, broken]),
+        patch("db.queries.get_active_users", return_value=[good, broken, not_a_dict, not_a_list]),
         patch("db.queries.upsert_jobs", return_value=[]),
         patch("db.queries.delete_stale_jobs", return_value=0),
+        patch("db.queries.touch_seen_jobs", return_value=0),
         patch("db.queries.close_unlisted_applications", return_value=0),
         patch("db.queries.upsert_user_matches"),
         patch("db.queries.stage_user_applications"),
@@ -446,8 +451,9 @@ async def test_run_pipeline_one_bad_user_does_not_stop_the_others():
     ):
         assert await scrape_and_notify.run_pipeline(mock_args) == 0
 
-    assert sends == ["broken@example.com"]  # user 2 still got a digest after user 1's send failed
-    assert mock_mark.call_count == 1  # and the failed user's matches stay unnotified
+    # user 2 onwards still got a digest after user 1's send failed
+    assert sends == ["broken@example.com", "list@example.com", "int@example.com"]
+    assert mock_mark.call_count == 3  # and the failed user's matches stay unnotified
 
 
 def test_prefilter_multiuser_falls_back_to_default_for_incomplete_profile():
@@ -507,6 +513,7 @@ async def test_pipeline_stages_every_platform_as_to_apply_skips_paused_users_and
         patch("db.queries.save_workday_pod_backoff"),
         patch("db.queries.get_active_users", return_value=users),
         patch("db.queries.upsert_jobs", return_value=[]),
+        patch("db.queries.touch_seen_jobs", side_effect=lambda seen: order.append(f"touch {len(seen)}") or 0),
         patch("db.queries.delete_stale_jobs", side_effect=lambda days: order.append("delete") or 0),
         patch("db.queries.close_unlisted_applications", side_effect=lambda days: order.append(f"close {days}") or 0),
         patch("db.queries.upsert_user_matches"),
@@ -517,7 +524,8 @@ async def test_pipeline_stages_every_platform_as_to_apply_skips_paused_users_and
     if dry_run:
         assert order == [] and not mock_stage.called  # dry run writes nothing
         return
-    assert order == ["delete", "close 30"]  # same 30-day age as posting cleanup, right after it
+    # Every scraped job is marked seen before the 30-day cleanup, so a listed role is never closed as unlisted.
+    assert order == ["touch 3", "delete", "close 30"]
     mock_stage.assert_called_once()  # the paused user gets no applications
     user_id, items = mock_stage.call_args[0]
     assert user_id == 1

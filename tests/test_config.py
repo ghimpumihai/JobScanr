@@ -107,9 +107,15 @@ def test_load_profile_cli_arg(tmp_path, monkeypatch):
     assert config.PROFILE == custom
 
 
-def test_load_profile_missing_fallback(tmp_path):
+def test_load_profile_refuses_a_missing_or_broken_file(tmp_path):
+    import pytest
+
     import config
 
-    missing = tmp_path / "non_existent.json"
-    loaded = config.load_profile(missing)
-    assert loaded == config.DEFAULT_PROFILE
+    broken = tmp_path / "broken.json"
+    broken.write_text('{"titles": ["dev"],}')  # trailing comma
+    listed = tmp_path / "list.json"
+    listed.write_text("[]")
+    for path, message in ((tmp_path / "missing.json", "cannot load"), (broken, "cannot load"), (listed, "object")):
+        with pytest.raises(ValueError, match=message):
+            config.load_profile(path)

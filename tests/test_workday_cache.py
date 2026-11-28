@@ -178,13 +178,28 @@ def test_only_verdicts_made_with_a_description_are_recorded():
 
 
 def test_facet_countries_layers_each_user_over_the_default_profile():
-    p = {"locations": ["Berlin"], "eligible_regions": ["Germany"]}
+    p = {"locations": ["Berlin", "Remote"], "eligible_regions": ["Germany", "Berlin"]}
     assert sn._facet_countries([{"profile_filters": p}], p) == {"berlin", "germany"}
     # A user without eligible_regions inherits the default's, exactly as the matcher sees them.
-    paris = {"profile_filters": {"locations": ["Paris"]}}
-    assert sn._facet_countries([{"profile_filters": p}, paris], p) == {"berlin", "germany", "paris"}
+    munich = {"profile_filters": {"locations": ["Berlin"], "eligible_regions": ["Germany", "Berlin", "Munich"]}}
+    assert sn._facet_countries([{"profile_filters": p}, munich], p) == {"berlin", "germany", "munich"}
     # No eligible_regions anywhere: city-only locations can't be mapped to countries, so don't narrow.
+    paris = {"profile_filters": {"locations": ["Paris"]}}
     assert sn._facet_countries([paris], {"locations": ["Paris"]}) is None
+
+
+def test_facet_countries_do_not_narrow_for_a_location_with_no_known_country():
+    # "Copenhagen" maps to no eligible region: narrowing to Germany would never fetch its postings.
+    p = {"locations": ["Berlin"], "eligible_regions": ["Germany", "Berlin"]}
+    copenhagen = {"profile_filters": {"locations": ["Berlin", "Copenhagen"]}}
+    assert sn._facet_countries([{"profile_filters": p}, copenhagen], p) is None
+
+
+def test_clean_filters_keeps_only_lists_of_strings():
+    assert sn._clean_filters([1]) == {}
+    assert sn._clean_filters(None) == {}
+    raw = {"titles": ["dev"], "locations": 5, "levels": ["junior", 3], "eligible_regions": "eu"}
+    assert sn._clean_filters(raw) == {"titles": ["dev"]}
 
 
 def test_challenged_detail_fetch_is_not_retried():

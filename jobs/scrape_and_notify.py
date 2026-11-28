@@ -206,6 +206,8 @@ async def run_pipeline(args) -> int:
                 "auto_apply_mode": "disabled",
             }
         ]
+    for u in active_users:
+        u["profile_filters"] = _clean_filters(u.get("profile_filters"))
 
     workday_states: dict[int, dict] = {}
     backoff: dict[str, dict] = {}
@@ -339,6 +341,9 @@ async def run_pipeline(args) -> int:
         return 0
 
     new_jobs = queries.upsert_jobs(all_matched_jobs)
+    # Every listed job, matched or not: a role a user saved stays open while its board lists it, even after their
+    # filters (or a pause) stop matching it.
+    queries.touch_seen_jobs(jobs)
     stale = queries.delete_stale_jobs(days=30)
     closed = queries.close_unlisted_applications(days=30)
     logger.info(
@@ -380,14 +385,7 @@ async def run_pipeline(args) -> int:
         if app_stage_items:
             queries.stage_user_applications(uid, app_stage_items)
 
-    # Remote-browser apply spike (#129): only for allowlisted users; never stops the digest.
-    from jobs.apply.fill_plan import allowlisted_user_ids, build_fill_plans
-
-    if allowlisted_user_ids():
-        try:
-            logger.info("Built %d fill plan(s).", await build_fill_plans(active_users))
-        except Exception:
-            logger.exception("Fill plans failed; the digest continues.")
+    # Remote fill plans (#129) are built by `python -m jobs.apply.fill_plan`, a digest.yml step of their own.
 
     if args.no_email:
         logger.info("--no-email: jobs and matches stored; the next digest run sends them.")
@@ -440,17 +438,30 @@ def _select_platforms(companies: list, only: str | None, skip: str | None) -> li
 def _facet_countries(active_users: list[dict], profile: dict) -> set[str] | None:
     """Lowercase country names to narrow large Workday boards with, or None to not narrow.
 
-    Built from every user's locations plus eligible_regions (non-country entries simply match no facet).
-    A user without eligible_regions may have city-only locations whose country we can't infer, so then
-    nothing is narrowed. Narrowing drops postings in other countries, "Remote - <other country>" included.
+    Built from every user's eligible_regions (non-country entries simply match no facet). A location that is not
+    also an eligible region (a city like "Copenhagen") has no country we know of: narrowing to the other countries
+    would drop its postings, so then nothing is narrowed. Narrowing drops postings in other countries,
+    "Remote - <other country>" included.
     """
     out: set[str] = set()
     for u in active_users:
         f = {**profile, **(u.get("profile_filters") or {})}
-        if not f.get("eligible_regions"):
+        regions = {str(x).strip().lower() for x in f.get("eligible_regions") or []}
+        locations = {str(x).strip().lower() for x in f.get("locations") or []}
+        if not regions or locations - regions - {"remote"}:
             return None
-        out |= {str(x).strip().lower() for x in [*f["eligible_regions"], *(f.get("locations") or [])]}
+        out |= regions
     return out or None
+
+
+def _clean_filters(filters: object) -> dict:
+    """profile_filters is user-writable JSON: keep only lists of strings, so one bad row can't crash everyone's run.
+
+    Every profile key is such a list; anything else is dropped and falls back to the default profile.
+    """
+    if not isinstance(filters, dict):
+        return {}
+    return {k: v for k, v in filters.items() if isinstance(v, list) and all(isinstance(x, str) for x in v)}
 
 
 def _save_workday(args, jobs: list[dict], states: dict[int, dict], backoff: dict[str, dict], now: datetime) -> None:

@@ -265,7 +265,7 @@ export const actions: Actions = {
 
     const screening_defaults = merge(existingUser.screening_defaults, {
       full_name: fullName || undefined,
-      // The apply worker expects real booleans here, never free text.
+      // The fill-plan mapper (jobs/apply/base.py) expects real booleans here, never free text.
       work_authorization: workAuth ? workAuth === 'yes' : undefined,
       requires_sponsorship: sponsorship ? sponsorship === 'yes' : undefined,
       years_experience: years,

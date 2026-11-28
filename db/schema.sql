@@ -96,6 +96,11 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS resume_uploaded_at TIMESTAMPTZ;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS resume_confirmed_at TIMESTAMPTZ;
 -- Opt-in to Groq drafts of open-ended answers in remote fill (#59): CV text goes to a third party, so off by default.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS llm_drafts_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+-- profile_filters is user-writable with the public key; the pipeline layers it over the default profile as an
+-- object. NOT VALID: checks every write from now on without failing a deploy over an existing row.
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_profile_filters_object;
+ALTER TABLE users ADD CONSTRAINT users_profile_filters_object
+    CHECK (jsonb_typeof(profile_filters) = 'object') NOT VALID;
 
 CREATE TABLE IF NOT EXISTS user_job_matches (
     id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -128,7 +133,7 @@ ALTER TABLE applications ADD COLUMN IF NOT EXISTS applied_at TIMESTAMPTZ;
 -- Inbox unread dot (#141): when the user first opened the role. Set only through the trigger below.
 ALTER TABLE applications ADD COLUMN IF NOT EXISTS opened_at TIMESTAMPTZ;
 -- PostgreSQL named the inline CHECK above applications_status_check. Replaced so existing databases accept
--- 'dismissed'; the worker's statuses stay allowed while its code is kept (#48, D4).
+-- 'dismissed'. The removed apply worker's statuses stay allowed, so old rows and their events stay valid (#48).
 ALTER TABLE applications DROP CONSTRAINT IF EXISTS applications_status_check;
 ALTER TABLE applications ADD CONSTRAINT applications_status_check CHECK (status IN
     ('queued', 'pending_approval', 'submitting', 'submitted', 'needs_review', 'failed', 'manual_apply',
@@ -145,7 +150,7 @@ CREATE TABLE IF NOT EXISTS application_events (
 
 -- Greenhouse and Lever accept applications only with the employer's API key (#48, Task 0.2), so nothing is
 -- ever sent and every application is applied to by hand. Rows in a sending status are moved to manual_apply on
--- every schema run. Remove this before reviving the apply worker, or it would undo the worker's queue.
+-- every schema run. Remove this before building any sender, or it would undo that sender's queue.
 WITH moved AS (
     UPDATE applications SET status = 'manual_apply'
     WHERE status IN ('queued', 'pending_approval', 'needs_review', 'failed', 'submitting')
@@ -326,7 +331,7 @@ CREATE POLICY "user_answers_delete_own" ON user_answers
 -- applications: a signed-in user (applications_update_own limits them to their own rows) may only move an
 -- application between To Apply, Applied and Not Interested, and back (#48). Every other column, including ones
 -- added later, is compared and must stay unchanged. applied_at is set here, never by the user. Backend writes
--- (the pipeline, the unused worker) are not 'authenticated' and pass unchanged.
+-- (the pipeline) are not 'authenticated' and pass unchanged.
 CREATE OR REPLACE FUNCTION protect_application_queue_fields()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -434,7 +439,7 @@ EXCEPTION
         NULL;
 END $$;
 
--- users: the apply worker downloads users.resume_storage_path with the service-role key (which bypasses
+-- users: the fill-plan step downloads users.resume_storage_path with the service-role key (which bypasses
 -- storage RLS), so a user may only point it at their own folder in the resumes bucket. Users can update their
 -- own row with the public anon key, so these rules are enforced here, not in the UI. auto_submit is refused:
 -- Greenhouse and Lever accept applications only with the employer's API key (#48), so nothing can be sent.
@@ -450,6 +455,10 @@ BEGIN
                OR split_part(NEW.resume_storage_path, '/', 1) <> auth.uid()::text THEN
                 RAISE EXCEPTION 'resume_storage_path must be inside your own folder';
             END IF;
+        END IF;
+        -- The daily digest goes to users.email, so a user must not point it at someone else's address.
+        IF NEW.email IS DISTINCT FROM OLD.email THEN
+            RAISE EXCEPTION 'Your email address cannot be changed here';
         END IF;
         IF NEW.auto_apply_mode = 'auto_submit' THEN
             RAISE EXCEPTION 'Automatic submission is not available';

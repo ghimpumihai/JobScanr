@@ -190,58 +190,6 @@ def test_upsert_user_matches_executes():
 
 
 # ---------------------------------------------------------------------------
-# queue_user_applications
-# ---------------------------------------------------------------------------
-
-
-def test_queue_user_applications_empty():
-    with patch("db.queries.get_connection") as mock_get_conn:
-        assert queries.queue_user_applications(1, []) == 0
-        mock_get_conn.assert_not_called()
-
-
-def test_queue_user_applications_executes():
-    mock_conn = MagicMock()
-    mock_cur = MagicMock()
-    mock_cur.rowcount = 3
-    mock_conn.cursor.return_value.__enter__.return_value = mock_cur
-
-    with patch("db.queries.get_connection") as mock_get_conn:
-        mock_get_conn.return_value.__enter__.return_value = mock_conn
-        queued = queries.queue_user_applications(1, [10, 20, 30])
-
-        assert queued == 3
-        mock_cur.executemany.assert_called_once()
-        sql, rows = mock_cur.executemany.call_args[0]
-        assert "INSERT INTO applications" in sql
-        assert "ON CONFLICT (user_id, job_posting_id) DO NOTHING" in sql
-        assert rows == [(1, 10, "queued"), (1, 20, "queued"), (1, 30, "queued")]
-
-
-# ---------------------------------------------------------------------------
-# record_application_event
-# ---------------------------------------------------------------------------
-
-
-def test_record_application_event():
-    mock_conn = MagicMock()
-    mock_cur = MagicMock()
-    mock_cur.fetchone.return_value = (42,)
-    mock_conn.cursor.return_value.__enter__.return_value = mock_cur
-
-    with patch("db.queries.get_connection") as mock_get_conn:
-        mock_get_conn.return_value.__enter__.return_value = mock_conn
-        event_id = queries.record_application_event(100, "queued", "submitting", "Worker lock acquired")
-
-        assert event_id == 42
-        mock_cur.execute.assert_called_once()
-        sql, params = mock_cur.execute.call_args[0]
-        assert "INSERT INTO application_events" in sql
-        assert "RETURNING id" in sql
-        assert params == (100, "queued", "submitting", "Worker lock acquired")
-
-
-# ---------------------------------------------------------------------------
 # delete_stale_jobs: prevents foreign key violation on applications
 # ---------------------------------------------------------------------------
 
@@ -263,6 +211,27 @@ def test_delete_stale_jobs_protects_applications():
         assert "NOT EXISTS (" in sql
         assert "SELECT 1 FROM applications a WHERE a.job_posting_id = job_postings.id" in sql
         assert params == (30,)
+
+
+def test_touch_seen_jobs_marks_every_scraped_job_seen_once():
+    mock_conn = MagicMock()
+    mock_cur = MagicMock()
+    mock_cur.rowcount = 2
+    mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+    jobs = [
+        {"external_id": "a", "company_id": 1},
+        {"external_id": "a", "company_id": 1},  # listed by two Workday queries
+        {"external_id": "b", "company_id": 2},
+    ]
+    with patch("db.queries.get_connection") as mock_get_conn:
+        mock_get_conn.return_value.__enter__.return_value = mock_conn
+        assert queries.touch_seen_jobs(jobs) == 2
+        assert queries.touch_seen_jobs([]) == 0
+
+    mock_cur.execute.assert_called_once()
+    sql, (external_ids, company_ids) = mock_cur.execute.call_args[0]
+    assert "SET last_seen_at = NOW()" in sql
+    assert sorted(zip(external_ids, company_ids)) == [("a", 1), ("b", 2)]
 
 
 def test_close_unlisted_applications_closes_only_to_apply_rows_with_an_event():
