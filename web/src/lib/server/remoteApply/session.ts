@@ -92,7 +92,10 @@ export async function firstPage(browser: Browser): Promise<Page> {
   return context.pages().at(-1) ?? (await context.newPage());
 }
 
-export async function startSession(sb: SupabaseClient, authUserId: string, applicationId: number): Promise<StartResult> {
+/** The remote browser's size when the user is on a phone: the employer's form then shows its own phone layout. */
+export const PHONE_VIEWPORT = { width: 412, height: 860 };
+
+export async function startSession(sb: SupabaseClient, authUserId: string, applicationId: number, phone = false): Promise<StartResult> {
   if (!isEnabled()) throw new RemoteError(503, 'Fill it for me is switched off.');
 
   const { data: user, error: userError } = await sb
@@ -204,7 +207,7 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
   let providerId: string | undefined;
   let browser: Browser | undefined;
   try {
-    const created = await provider.create();
+    const created = await provider.create(phone ? PHONE_VIEWPORT : undefined);
     providerId = created.id;
     const { error: saveError } = await sb.from('remote_apply_sessions').update({ provider_session_id: providerId }).eq('id', row.id);
     // Without the ID no later check could find or release this session, so stop here.

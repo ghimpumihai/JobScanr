@@ -149,7 +149,7 @@ const STANDARD: [StandardKey, (c: Control) => boolean][] = [
   ['github', (c) => /github/.test(c.text)],
   ['portfolio', (c) => /portfolio|personal (web)?site|\bwebsite\b/.test(c.text)],
   // Greenhouse's education block: School, Degree and Discipline typeaheads, and End date year.
-  ['school', (c) => /\bschool\b|\buniversity\b/.test(c.text)],
+  ['school', (c) => /\bschools?\b|\buniversit(y|ies)\b/.test(c.text)], // Ashby's has only a "Search schools..." placeholder
   ['degree', (c) => /\bdegree\b/.test(c.text)],
   ['field_of_study', (c) => /\bdiscipline\b|field[\s_-]*of[\s_-]*study|\bmajor\b/.test(c.text)],
   ['graduation_year', (c) => /end[\s_-]*date[\s_-]*year|end-year|graduation[\s_-]*year/.test(c.text)],
@@ -184,11 +184,14 @@ const DEGREE_ALIASES: Record<string, string[]> = { PhD: ['Doctor of Philosophy',
  * containing it as whole words ("Bachelor's" in "Bachelor's Degree"). "Other" is picked only when asked for.
  */
 export function educationChoice(labels: string[], wanted: string[]): number {
-  for (const w of wanted.map(normalizeQuestion).filter(Boolean)) {
-    const exact = labels.findIndex((l) => normalizeQuestion(l) === w);
+  // Ashby lists "Babeș-Bolyai University / Romania / ubbcluj.ro" on three lines: the name is the first, and its
+  // accents may differ from what the user typed ("Babes").
+  const fold = (t: string) => normalizeQuestion(t.split('\n')[0].normalize('NFD').replace(/\p{M}/gu, ''));
+  for (const w of wanted.map(fold).filter(Boolean)) {
+    const exact = labels.findIndex((l) => fold(l) === w);
     if (exact >= 0) return exact;
     const partial = labels.flatMap((l, i) => {
-      const n = normalizeQuestion(l);
+      const n = fold(l);
       return !/^other\b/.test(n) && ` ${n} `.includes(` ${w} `) ? [i] : [];
     });
     if (partial.length === 1) return partial[0];
@@ -196,6 +199,8 @@ export function educationChoice(labels: string[], wanted: string[]): number {
   return -1;
 }
 
+// Education fields by name: their own labels vary ("Search schools..." is all Ashby's School box has).
+const EDUCATION_LABELS: Partial<Record<StandardKey, string>> = { school: 'School', degree: 'Degree', field_of_study: 'Field of study', graduation_year: 'Graduation year' };
 const DECLINE = new RegExp(EEO.decline, 'i');
 const EEO_LABELS: Record<string, string> = { gender: 'Gender', hispanic: 'Hispanic or Latino', race: 'Race', veteran: 'Veteran status', disability: 'Disability' };
 const NOT_EEO = new RegExp(EEO.not_eeo, 'i');
@@ -593,7 +598,8 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
   for (const [key, matches] of STANDARD) {
     const value = values[key];
     if (!value || done.has(key)) continue;
-    const control = controls.find((c) => !used.has(c.index) && c.type !== 'file' && standardField(c) && matches(c));
+    // Never a radio or checkbox: on Ashby an option such as "Primary school or below" would pass for the School field.
+    const control = controls.find((c) => !used.has(c.index) && !['file', 'radio', 'checkbox'].includes(c.type) && standardField(c) && matches(c));
     if (!control) continue;
     result.planned += 1;
     used.add(control.index);
@@ -605,7 +611,7 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
         ? await pickBy(page, control, (labels) => educationChoice(labels, [value, ...(DEGREE_ALIASES[value] ?? [])]), key === 'degree' ? undefined : value)
         : await setValue(page, control, { value });
     // Greenhouse's typeaheads repeat their label in a placeholder ("Degree Degree"): report it once.
-    const label = (control.prompts.find(Boolean) || key).replace(/^(.+) \1$/, '$1');
+    const label = EDUCATION_LABELS[key] ?? (control.prompts.find(Boolean) || key).replace(/^(.+) \1$/, '$1');
     if (ok) {
       result.filled += 1;
       result.labels.push(label);

@@ -490,7 +490,7 @@ test('education typeaheads pick the best option or stay empty, never "Other" (#1
   assert.equal(await page.inputValue('[id="discipline--0"]'), '');
   assert.equal(await page.inputValue('[id="end-year--0"]'), '2024');
   assert.equal(await page.inputValue('#q'), ''); // never in an employer's own question
-  assert.ok(result.unfilled.includes('Discipline'));
+  assert.ok(result.unfilled.includes('Field of study'));
   assert.ok(result.labels.includes('School') && !result.labels.includes('Discipline'));
   assert.equal(await page.evaluate(() => window.__submitted), false);
   await page.close();
@@ -520,6 +520,23 @@ test('equal-opportunity selects: decline unless an answer is saved, the saved on
   assert.equal(await shown('eeo[veteran]'), 'I decline to self-identify for protected veteran status');
   assert.equal(await shown('eeo[disability]'), 'I do not want to answer');
   assert.ok(!JSON.stringify(result).includes('Female')); // the answer itself is never reported
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('Ashby education: a radio option mentioning school is not the School field; a placeholder-only School box is (#142, live Talos form)', async () => {
+  const page = await open(`<form>
+    <fieldset><label for="lvl">Highest level of education</label>
+      <div><input type="radio" id="lvl-0" name="lvl"><label for="lvl-0">Primary school or below</label></div>
+      <div><input type="radio" id="lvl-1" name="lvl"><label for="lvl-1">University degree</label></div></fieldset>
+    <div style="position: relative"><label for="_systemfield_education_history-school">School</label>
+      <input placeholder="Search schools..." role="combobox" aria-controls="s-list" data-search="1" data-all='["Babes-Bolyai University", "University of Bucharest"]'>
+      <div id="s-list" style="position: absolute; top: 100%; left: 0; width: 600px; background: #fff; z-index: 5"></div></div>
+    <button type="submit">Submit</button></form>${TYPEAHEAD}`);
+  const result = await fillPage(page, null, { education: { school: 'Babes-Bolyai University' } }, null);
+  assert.equal(await page.$$eval('input[name="lvl"]', (els) => els.findIndex((e) => e.checked)), -1); // the employer's own question
+  assert.equal(await page.$eval('[placeholder="Search schools..."]', (el) => el.dataset.picked ?? ''), 'Babes-Bolyai University');
+  assert.ok(!result.unfilled.includes('Primary school or below'));
   assert.equal(await page.evaluate(() => window.__submitted), false);
   await page.close();
 });
@@ -557,6 +574,9 @@ test('eeoChoice and educationChoice never guess', () => {
   assert.equal(eeoChoice('hispanic', ['Yes', 'No', 'Decline To Self Identify'], { race: 'white' }), 1);
   assert.equal(educationChoice(['Computer Science and Engineering', 'Computer Science Education'], ['Computer Science']), -1);
   assert.equal(educationChoice(['Other'], ['Other']), 0); // asked for
+  // Ashby (live Talos form): name / country / website on three lines, and the list's accents differ from the user's
+  assert.equal(educationChoice(['Bohai University\nChina\nbhu.edu.cn', 'Babeș-Bolyai University\nRomania\nubbcluj.ro'], ['Babes-Bolyai University']), 1);
+  assert.equal(educationChoice(['University College London\nUnited Kingdom', 'University College London Qatar\nQatar'], ['University College London']), 0);
 });
 
 test('typeAnswer types into its own free-text field and re-runs the required check (redraft, #142)', async () => {
