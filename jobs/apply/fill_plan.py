@@ -34,6 +34,9 @@ STANDARD_LABELS = {"first name", "last name", "email", "phone", "resume", "resum
 # Free-text questions only: selects and checkboxes need facts, not prose.
 DRAFTABLE = {QuestionType.LONG_TEXT.value, QuestionType.SHORT_TEXT.value}
 MEMORY_CAP = 200  # saved questions per user (answer memory)
+# Groq requests per run. A first run over a backlog drained the free tier's 8k tokens/min for 11+ minutes (429s);
+# 40 is ~50k tokens, which keeps the step short and most of the daily 200k left for redrafts in the web app.
+GROQ_CALLS_PER_RUN = 40
 
 
 def allowlisted_user_ids(raw: str | None = None) -> set[int]:
@@ -121,6 +124,7 @@ class Drafter:
         self.api_key = os.environ.get("GROQ_API_KEY", "") if api_key is None else api_key
         self.model = model or os.environ.get("GROQ_MODEL") or llm_answers.DEFAULT_MODEL
         self.tripped = False  # set by the first question that fails: no more Groq calls this run
+        self.calls_left = GROQ_CALLS_PER_RUN  # at 0, the rest waits for the next run (plans refresh daily)
         self.memory_full: set[object] = set()  # users already told their answer memory is full this run
         self._cv: dict[object, str | None] = {}
 
@@ -166,11 +170,12 @@ async def add_drafts(
         if old.get("draft_status") == "generated" and old.get("draft"):
             entry.update(draft=old["draft"], draft_status="generated")
             continue
-        if drafter.tripped:
+        if drafter.tripped or drafter.calls_left <= 0:
             continue
         cv_text = await drafter.cv_text(user)
         if not cv_text:
             continue
+        drafter.calls_left -= 1
         draft, reason = await llm_answers.draft_open_question_answer(
             drafter.client, entry["label"], job_description, cv_text, api_key=drafter.api_key, model=drafter.model
         )
@@ -221,6 +226,9 @@ async def add_memory_links(
         if any(n["question_key"] == key for n in new):
             continue
         if use_groq and saved and not drafter.tripped:
+            if drafter.calls_left <= 0:
+                continue  # matched on a later run; saving it now would add a duplicate the user must answer again
+            drafter.calls_left -= 1
             index, reason = await llm_answers.match_saved_question(
                 drafter.client,
                 entry["label"],
@@ -299,6 +307,8 @@ async def build_fill_plans(users: list[User], client: httpx.AsyncClient | None =
                 )
         queries.upsert_fill_plan(cand["application_id"], plan)
         written += 1
+    if drafter.calls_left <= 0:
+        logger.info("Drafts: %d Groq calls spent, the rest are drafted on later runs", GROQ_CALLS_PER_RUN)
     return written
 
 

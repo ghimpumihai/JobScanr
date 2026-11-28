@@ -606,6 +606,29 @@ async def test_a_groq_failure_trips_the_breaker_and_still_saves_the_question():
 
 
 @pytest.mark.anyio
+async def test_the_run_budget_stops_groq_calls_without_tripping_the_breaker():
+    requests: list[httpx.Request] = []
+    plan = {"for_user": _entries()}
+    with patch("jobs.apply.fill_plan._load_cv_text", return_value=CV):
+        async with _groq(requests=requests) as client:
+            drafter = fill_plan.Drafter(client, "k")
+            drafter.calls_left = 1
+            await fill_plan.add_drafts(plan, None, DRAFT_USER, "JD", drafter)
+    assert len(requests) == 1 and not drafter.tripped and drafter.calls_left == 0
+    assert plan["for_user"][0]["draft_status"] == "generated"
+    assert "draft_status" not in plan["for_user"][1]  # drafted on a later run
+
+
+@pytest.mark.anyio
+async def test_a_spent_budget_defers_matching_instead_of_saving_a_duplicate():
+    async with _groq() as client:
+        drafter = fill_plan.Drafter(client, "k")
+    drafter.calls_left = 0
+    entries, new, requests, _ = await _link([_personal("Expected salary?")], [SALARY], drafter=drafter)
+    assert requests == [] and new == [] and "memory_id" not in entries[0]
+
+
+@pytest.mark.anyio
 async def test_without_groq_only_exact_matching_runs():
     entries = [_personal("What are your salary expectations?"), _personal("Expected salary?", "question_8")]
     entries, new, requests, _ = await _link(entries, [SALARY], use_groq=False)
