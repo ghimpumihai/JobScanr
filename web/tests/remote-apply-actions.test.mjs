@@ -126,10 +126,9 @@ function fakeWorld({ gotoStatus = 200, pageUrl = 'https://job-boards.greenhouse.
   };
   const fakeProvider = () => ({
     name: 'fake',
-    create: async (viewport) => {
+    create: async () => {
       if (createError) throw createError;
       w.calls.push(['create']);
-      w.viewport = viewport;
       return { id: 'bb-1', connection: CONNECTION };
     },
     connection: async () => {
@@ -169,21 +168,6 @@ beforeEach(() => {
 });
 
 const updates = (sb, table = 'remote_apply_sessions') => sb.log.filter((q) => q.table === table && q.op === 'update');
-
-test('start: a phone asks for a phone-sized remote browser, a desktop for the default size', async () => {
-  const start = (phone) => {
-    const body = new FormData();
-    body.set('id', '55');
-    if (phone !== undefined) body.set('phone', phone);
-    return actions.remoteStart({ request: new Request('http://localhost/', { method: 'POST', body }), locals: { user: { id: 'uid-1' }, supabase: fakeSb() } });
-  };
-  await start('1');
-  assert.deepEqual(world.viewport, session.PHONE_VIEWPORT);
-  await start('');
-  assert.equal(world.viewport, undefined);
-  await start(undefined);
-  assert.equal(world.viewport, undefined);
-});
 
 test('start: fills the bare Greenhouse form in a new session and returns the live view', async () => {
   const sb = fakeSb();

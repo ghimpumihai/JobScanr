@@ -79,19 +79,6 @@ test('browserbase create: kept alive, within the free plan cap, recording and lo
   assert.deepEqual(sent[0].body.browserSettings, { recordSession: false, logSession: false });
 });
 
-test('browserbase create: a phone gets a phone-sized viewport, recording still off', async () => {
-  process.env.BROWSERBASE_API_KEY = 'k';
-  process.env.BROWSERBASE_PROJECT_ID = 'p';
-  delete process.env.REMOTE_APPLY_ALLOW_RECORDING;
-  const sent = [];
-  const stub = async (url, init) => {
-    sent.push(JSON.parse(init?.body ?? '{}'));
-    return new Response(JSON.stringify({ id: 'bb-1', connectUrl: 'wss://connect.example/' }), { status: 200, headers: { 'content-type': 'application/json' } });
-  };
-  await browserbase(stub).create({ width: 412, height: 860 });
-  assert.deepEqual(sent[0].browserSettings, { recordSession: false, logSession: false, viewport: { width: 412, height: 860 } });
-});
-
 test('cloudflare connection: only while the session is listed as running', async () => {
   replies.push([200, [{ sessionId: 's-1' }, { sessionId: 's-2' }]], [200, { sessions: [{ id: 's-2' }] }]);
   const cf = cloudflare();

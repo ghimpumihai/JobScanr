@@ -43,7 +43,7 @@
     const timer = setInterval(() => (progress = Math.min(progress + 1, STEPS.length - 1)), 6000);
     try {
       const r = await startUnlessClosed(
-        () => call('remoteStart', { id: String(role.id), phone: window.matchMedia('(max-width: 760px)').matches ? '1' : '' }),
+        () => call('remoteStart', { id: String(role.id) }),
         (id) => call('remoteEnd', { id: String(id) }),
         () => mounted
       );
@@ -93,8 +93,15 @@
     }
   }
 
+  // A phone cannot type into the live view (Browserbase has no phone keyboard), so no session is started there.
+  const onPhone = () => window.matchMedia('(max-width: 760px)').matches;
+  let phone = $state(false);
+
   onMount(() => {
-    void start();
+    phone = onPhone();
+    if (phone) {
+      ui = { step: 'error', title: 'Fill it for me needs a computer.', text: `You need a keyboard to finish the form. Apply on ${company} site, or open JobScanr on a computer.` };
+    } else void start();
     return () => {
       mounted = false;
     };
@@ -274,7 +281,7 @@
       <p class="lead">{ui.text}</p>
       <div style="display: flex; gap: 10px; flex-wrap: wrap">
         <a class="btn btn-white" href={role.url} target="_blank" rel="noopener noreferrer">Apply on {company} site</a>
-        <button class="btn" type="button" onclick={start}>Try again</button>
+        {#if !phone}<button class="btn" type="button" onclick={start}>Try again</button>{/if}
       </div>
     </div>
   {/if}

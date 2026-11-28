@@ -346,6 +346,7 @@ a:hover { color: #ffffff; }
   .lg-lead { font-size: 16px !important; }
   .lg-cards { display: none !important; }
   .lg-panel { flex: 1 1 100%; max-width: none; border-left: 0; border-top: 1px solid #1d2026; padding: 28px 24px 32px; }
+  .desktop-only { display: none !important; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }

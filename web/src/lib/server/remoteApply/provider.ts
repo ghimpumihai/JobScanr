@@ -9,15 +9,9 @@ export interface Connection {
   headers?: Record<string, string>;
 }
 
-export interface Viewport {
-  width: number;
-  height: number;
-}
-
 export interface RemoteProvider {
   readonly name: ProviderName;
-  /** `viewport`: the remote browser's size, so a phone gets the employer's own phone layout. */
-  create(viewport?: Viewport): Promise<{ id: string; connection: Connection }>;
+  create(): Promise<{ id: string; connection: Connection }>;
   /** How to reconnect to a running session, or null when it has ended. */
   connection(id: string): Promise<Connection | null>;
   /** Short-lived URL of the interactive live view; never stored or logged. */
@@ -52,12 +46,12 @@ export function browserbase(fetchImpl?: BrowserbaseFetch): RemoteProvider {
   const recordingOff = process.env.REMOTE_APPLY_ALLOW_RECORDING !== 'true';
   return {
     name: 'browserbase',
-    async create(viewport) {
+    async create() {
       const s = await bb.sessions.create({
         projectId,
         keepAlive: true, // survives the disconnect between server actions
         api_timeout: PROVIDER_SECONDS,
-        browserSettings: { ...(recordingOff ? { recordSession: false, logSession: false } : {}), ...(viewport ? { viewport } : {}) }
+        ...(recordingOff ? { browserSettings: { recordSession: false, logSession: false } } : {})
       });
       return { id: s.id, connection: { url: s.connectUrl } };
     },
@@ -101,7 +95,6 @@ export function cloudflare(): RemoteProvider {
     name: 'cloudflare',
     async create() {
       // keep_alive: the session outlives each server action's connection. Recording is off unless asked for.
-      // shortcut: no viewport here, so a phone sees the desktop-sized form; set one once Browser Run takes a size at creation.
       const { sessionId } = await (await api(`/browser?keep_alive=${PROVIDER_SECONDS * 1000}`, 'POST')).json();
       return { id: sessionId, connection: connectionFor(sessionId) };
     },

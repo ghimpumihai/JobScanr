@@ -239,7 +239,7 @@ export const actions: Actions = {
 
   // Remote-browser apply spike (#129): fill the employer's form in a live view; the user clicks Submit.
   remoteStart: ({ request, locals }) =>
-    remote(request, locals, (sb, id, form) => startSession(sb, locals.user!.id, id, form.get('phone') === '1')),
+    remote(request, locals, (sb, id) => startSession(sb, locals.user!.id, id)),
   remotePoll: ({ request, locals }) => remote(request, locals, (sb, id) => checkSession(sb, id)),
   remoteEnd: ({ request, locals }) => remote(request, locals, (sb, id) => checkSession(sb, id, true)),
   // Redraft with a note (#142): `id` is the remote session; the note is sent to Groq once and never stored.
@@ -251,17 +251,12 @@ export const actions: Actions = {
   }
 };
 
-async function remote<T>(
-  request: Request,
-  locals: App.Locals,
-  run: (sb: App.Locals['supabase'], id: number, form: FormData) => Promise<T>
-) {
-  const form = await request.formData();
-  const idRaw = form.get('id')?.toString() ?? '';
+async function remote<T>(request: Request, locals: App.Locals, run: (sb: App.Locals['supabase'], id: number) => Promise<T>) {
+  const idRaw = (await request.formData()).get('id')?.toString() ?? '';
   if (!/^\d{1,15}$/.test(idRaw)) return fail(400, { error: 'This change is not possible.' });
   if (!isLiveUser(locals)) return fail(400, { error: 'Fill it for me is not available in demo mode.' });
   try {
-    return { remote: await run(locals.supabase, Number(idRaw), form) };
+    return { remote: await run(locals.supabase, Number(idRaw)) };
   } catch (e) {
     if (e instanceof RemoteError) return fail(e.status, { error: e.message });
     console.error('Remote apply failed:', e instanceof Error ? e.name : 'Error');
