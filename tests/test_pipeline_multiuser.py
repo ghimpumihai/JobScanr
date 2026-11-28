@@ -245,6 +245,23 @@ def test_send_user_digest_heartbeat():
         assert subject == "JobScanr: Radar Active (3,616 boards checked)"
 
 
+def test_send_user_digest_subject_counts_matches_only():
+    user = {"email": "bob@example.com"}
+    job = {"title": "Working Student", "company_name": "Uncountable", "url": "https://x.test/1", "location": "Munich"}
+    # With auto-apply on, the same match is also staged as a manual_apply application today
+    activity = {"manual_apply": [dict(job, application_id=7)]}
+    with patch("jobs.notify._send_email", return_value="MSG-1") as mock_send:
+        notify.send_user_digest(user, [job], activity=activity)
+    kwargs = mock_send.call_args[1]
+    assert kwargs["subject"] == "JobScanr: Daily Radar (1 role matched)"
+    assert "1 new matching early-career role" in kwargs["html_body"]
+
+    activity["needs_review"] = [dict(job, application_id=8), dict(job, application_id=9)]
+    with patch("jobs.notify._send_email", return_value="MSG-2") as mock_send:
+        notify.send_user_digest(user, [job], activity=activity)
+    assert mock_send.call_args[1]["subject"] == "JobScanr: Daily Radar (1 role matched · 2 actions required)"
+
+
 # ---------------------------------------------------------------------------
 # jobs.scrape_and_notify: pipeline staging logic
 # ---------------------------------------------------------------------------

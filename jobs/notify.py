@@ -407,8 +407,13 @@ def send_user_digest(
             "Next scan runs tomorrow at 06:00 UTC.\n"
         )
     else:
-        total_items = len(unnotified_matches) + len(submitted) + len(needs_review) + len(manual_apply)
-        subject = f"JobScanr: Daily Radar ({total_items} role{'s' if total_items != 1 else ''} matched)"
+        # Matches only, like the body headline: each match with auto-apply on is also a manual_apply row today.
+        n = len(unnotified_matches)
+        counts = f"{n} role{'s' if n != 1 else ''} matched"
+        if needs_review:
+            r = len(needs_review)
+            counts += f" · {r} action{'s' if r != 1 else ''} required"
+        subject = f"JobScanr: Daily Radar ({counts})"
         text_content = f"JobScanr Daily Radar for {to_email}\n- {len(unnotified_matches)} new matching postings\n"
         if submitted:
             text_content += f"- {len(submitted)} applications submitted\n"
