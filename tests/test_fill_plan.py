@@ -199,6 +199,7 @@ def _pipeline_patches(users, jobs):
         patch("db.queries.save_workday_pod_backoff"),
         patch("db.queries.get_active_users", return_value=users),
         patch("db.queries.upsert_jobs", return_value=[]),
+        patch("db.queries.touch_seen_jobs", return_value=0),
         patch("db.queries.delete_stale_jobs", return_value=0),
         patch("db.queries.close_unlisted_applications", return_value=0),
         patch("db.queries.upsert_user_matches"),
@@ -207,15 +208,10 @@ def _pipeline_patches(users, jobs):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("allowlist", "dry_run", "builds"),
-    [("", False, False), ("7", True, False), ("7", False, True)],
-)
-async def test_pipeline_builds_fill_plans_only_with_an_allowlist_and_never_on_dry_run(
-    monkeypatch, allowlist, dry_run, builds
-):
-    monkeypatch.setenv("REMOTE_APPLY_USER_IDS", allowlist)
-    args = MagicMock(profile=None, dry_run=dry_run, failures_file=None, platforms=None, skip_platforms=None)
+async def test_scrape_step_never_builds_fill_plans_even_with_an_allowlist(monkeypatch):
+    # Plans are built by their own digest.yml step, the only one given the Groq and service-role keys.
+    monkeypatch.setenv("REMOTE_APPLY_USER_IDS", "7")
+    args = MagicMock(profile=None, dry_run=False, failures_file=None, platforms=None, skip_platforms=None)
     args.no_email = True
     users = [{**USER, "auto_apply_mode": "approval_required", "profile_filters": {"titles": ["engineer"]}}]
     patches = _pipeline_patches(users, [])
@@ -227,24 +223,7 @@ async def test_pipeline_builds_fill_plans_only_with_an_allowlist_and_never_on_dr
     finally:
         for p in patches:
             p.stop()
-    assert mock_build.called is builds
-
-
-@pytest.mark.anyio
-async def test_pipeline_continues_when_fill_plans_fail(monkeypatch):
-    monkeypatch.setenv("REMOTE_APPLY_USER_IDS", "7")
-    args = MagicMock(profile=None, dry_run=False, failures_file=None, platforms=None, skip_platforms=None)
-    args.no_email = True
-    users = [{**USER, "auto_apply_mode": "approval_required", "profile_filters": {"titles": ["engineer"]}}]
-    patches = _pipeline_patches(users, [])
-    for p in patches:
-        p.start()
-    try:
-        with patch("jobs.apply.fill_plan.build_fill_plans", new_callable=AsyncMock, side_effect=RuntimeError("x")):
-            assert await scrape_and_notify.run_pipeline(args) == 0
-    finally:
-        for p in patches:
-            p.stop()
+    mock_build.assert_not_called()
 
 
 def _mock_conn(rows=None):

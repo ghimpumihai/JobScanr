@@ -2,9 +2,7 @@
 
 import json
 import logging
-import uuid
 from contextlib import AbstractContextManager
-from datetime import datetime
 from pathlib import Path
 
 import psycopg
@@ -132,6 +130,24 @@ def upsert_jobs(jobs: list[JobPosting]) -> list[JobPosting]:
                 if is_new:
                     out.append(src)
         return out
+
+
+def touch_seen_jobs(jobs: list[JobPosting]) -> int:
+    """Set last_seen_at for every stored job in this scan, matched or not (only matched ones are upserted)."""
+    keys = {(j["external_id"], j["company_id"]) for j in jobs if j.get("external_id") and j.get("company_id")}
+    if not keys:
+        return 0
+    external_ids, company_ids = map(list, zip(*keys))
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE job_postings jp SET last_seen_at = NOW()
+            FROM unnest(%s::text[], %s::int[]) AS seen(external_id, company_id)
+            WHERE jp.external_id = seen.external_id AND jp.company_id = seen.company_id
+            """,
+            (external_ids, company_ids),
+        )
+        return cur.rowcount
 
 
 def delete_stale_jobs(days: int = 30) -> int:
@@ -315,18 +331,21 @@ def counts() -> dict:
         return {"companies": n_companies, "job_postings": n_jobs}
 
 
-def prune_obsolete_companies(valid_keys: set[tuple[str, str]]) -> list[Company]:
+def prune_obsolete_companies(valid_keys: set[tuple[str, str]], max_remove_pct: float = 0.15) -> list[Company]:
     """Delete companies not present in valid_keys. Cascades to job_postings.
 
-    Returns the list of deleted company metadata dicts.
+    Returns the list of deleted company metadata dicts. Deletes nothing and raises when more than
+    ``max_remove_pct`` of the companies would go (the link fixer's breaker): a truncated seed file must not wipe the
+    catalog, whose jobs would all be emailed again as new once it is restored.
     """
     with get_connection() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT id, name, ats_platform, ats_identifier FROM companies WHERE NOT " + _COMPANY_HAS_APPLICATIONS
         )
+        rows = cur.fetchall()
         to_delete = []
         deleted_records: list[Company] = []
-        for row in cur.fetchall():
+        for row in rows:
             if (row[2], row[3]) not in valid_keys:
                 to_delete.append(row[0])
                 deleted_records.append(
@@ -337,6 +356,12 @@ def prune_obsolete_companies(valid_keys: set[tuple[str, str]]) -> list[Company]:
                         "ats_identifier": row[3],
                     }
                 )
+        max_removals = max(5, int(len(rows) * max_remove_pct))
+        if len(to_delete) > max_removals:
+            raise RuntimeError(
+                f"{len(to_delete)} of {len(rows)} companies would be pruned (limit {max_removals}); nothing deleted. "
+                "Check seed/companies.json, or rerun seed.seed with a higher --max-remove-pct."
+            )
         if to_delete:
             cur.execute("DELETE FROM companies WHERE id = ANY(%s)", (to_delete,))
         return deleted_records
@@ -471,11 +496,6 @@ def stage_user_applications(user_id: int, items: list[dict]) -> int:
             rows,
         )
         return cur.rowcount
-
-
-def queue_user_applications(user_id: int, job_ids: list[int], status: str = "queued") -> int:
-    """Queue application submissions for a user (skips already existing)."""
-    return stage_user_applications(user_id, [{"job_id": jid, "status": status} for jid in job_ids])
 
 
 def list_fill_plan_candidates(user_ids: list[int], limit: int = 200) -> list[dict]:
@@ -690,205 +710,4 @@ def mark_user_matches_notified(user_id: int, job_ids: list[int]) -> int:
             """,
             (user_id, job_ids),
         )
-        return cur.rowcount
-
-
-def record_application_event(app_id: int, from_status: str | None, to_status: str, reason: str | None = None) -> int:
-    """Record an immutable audit event for an application status change."""
-    with get_connection() as conn, conn.cursor() as cur:
-        cur.execute(
-            """
-            INSERT INTO application_events (application_id, from_status, to_status, reason)
-            VALUES (%s, %s, %s, %s)
-            RETURNING id
-            """,
-            (app_id, from_status, to_status, reason),
-        )
-        row = cur.fetchone()
-        return row[0] if row else 0
-
-
-def claim_next_queued_application(domain_throttle_seconds: int = 60) -> dict | None:
-    """Atomically claim the next eligible queued application using SELECT ... FOR UPDATE OF a SKIP LOCKED.
-
-    Enforces:
-    - Confirmed CV: replacing it clears the confirmation, so applications already queued wait for a new review.
-    - 60s domain throttle: Excludes applications whose company board had an active lock within domain_throttle_seconds.
-    - User daily cap: Submissions today for user < user.max_daily_applications (default 10).
-    - User per-company cap: Submissions for user at company < user.max_apps_per_company (default 2).
-
-    Atomically updates status = 'submitting', attempt_token, locked_at = NOW(), and increments attempts.
-    Logs 'queued' -> 'submitting' event in application_events.
-    Commits and releases database connection immediately before returning.
-    """
-    attempt_token = str(uuid.uuid4())
-    sql = """
-        WITH candidate AS (
-            SELECT a.id
-            FROM applications a
-            JOIN job_postings jp ON a.job_posting_id = jp.id
-            JOIN companies c ON jp.company_id = c.id
-            JOIN users u ON a.user_id = u.id
-            WHERE a.status = 'queued'
-              AND (a.next_attempt_at IS NULL OR a.next_attempt_at <= NOW())
-              AND u.auto_apply_mode != 'disabled'
-              AND u.resume_confirmed_at IS NOT NULL
-              AND NOT EXISTS (
-                  SELECT 1 FROM applications active_apps
-                  JOIN job_postings active_jp ON active_apps.job_posting_id = active_jp.id
-                  WHERE active_jp.company_id = jp.company_id
-                    AND active_apps.locked_at > NOW() - make_interval(secs => %(throttle_secs)s)
-              )
-              AND (
-                  SELECT COUNT(*) FROM applications u_apps
-                  WHERE u_apps.user_id = a.user_id
-                    AND u_apps.status IN ('submitting', 'submitted')
-                    AND u_apps.locked_at >= CURRENT_DATE
-              ) < COALESCE(u.max_daily_applications, 10)
-              AND (
-                  SELECT COUNT(*) FROM applications uc_apps
-                  JOIN job_postings uc_jp ON uc_apps.job_posting_id = uc_jp.id
-                  WHERE uc_apps.user_id = a.user_id
-                    AND uc_jp.company_id = jp.company_id
-                    AND uc_apps.status IN ('submitting', 'submitted')
-              ) < COALESCE(u.max_apps_per_company, 2)
-            ORDER BY a.created_at ASC
-            FOR UPDATE OF a SKIP LOCKED
-            LIMIT 1
-        ),
-        updated AS (
-            UPDATE applications a
-            SET status = 'submitting',
-                attempt_token = %(attempt_token)s::uuid,
-                locked_at = NOW(),
-                attempts = COALESCE(a.attempts, 0) + 1
-            FROM candidate c_cand
-            WHERE a.id = c_cand.id
-            RETURNING a.id, a.user_id, a.job_posting_id, a.attempt_token, a.attempts
-        )
-        SELECT u_app.id, u_app.user_id, u_app.job_posting_id, jp.company_id, comp.name AS company_name,
-               comp.ats_platform, comp.ats_identifier, jp.url AS job_url, jp.title AS job_title,
-               u_app.attempt_token, u_app.attempts,
-               usr.screening_defaults, usr.resume_data, usr.resume_storage_path, usr.resume_filename, usr.resume_content_type,
-               usr.auth_user_id, usr.email
-        FROM updated u_app
-        JOIN job_postings jp ON u_app.job_posting_id = jp.id
-        JOIN companies comp ON jp.company_id = comp.id
-        JOIN users usr ON u_app.user_id = usr.id
-    """
-    with get_connection() as conn, conn.cursor() as cur:
-        cur.execute(sql, {"throttle_secs": domain_throttle_seconds, "attempt_token": attempt_token})
-        row = cur.fetchone()
-        if not row:
-            return None
-
-        screening_defaults = (row[11] if isinstance(row[11], dict) else (json.loads(row[11]) if row[11] else {})) or {}
-        resume_data = (row[12] if isinstance(row[12], dict) else (json.loads(row[12]) if row[12] else {})) or {}
-
-        claim = {
-            "id": row[0],
-            "user_id": row[1],
-            "job_posting_id": row[2],
-            "company_id": row[3],
-            "company_name": row[4],
-            "ats_platform": row[5],
-            "ats_identifier": row[6],
-            "job_url": row[7],
-            "job_title": row[8],
-            "attempt_token": str(row[9]),
-            "attempts": row[10],
-            "screening_defaults": screening_defaults,
-            "resume_data": resume_data,
-            "resume_storage_path": row[13],
-            "resume_filename": row[14],
-            "resume_content_type": row[15],
-            "auth_user_id": str(row[16]) if len(row) > 16 and row[16] is not None else None,
-            "email": row[17] if len(row) > 17 else None,
-        }
-
-        cur.execute(
-            """
-            INSERT INTO application_events (application_id, from_status, to_status, reason)
-            VALUES (%s, 'queued', 'submitting', 'claimed_by_worker')
-            """,
-            (claim["id"],),
-        )
-        return claim
-
-
-def transition_application_status(
-    application_id: int,
-    to_status: str,
-    from_status: str | None = None,
-    reason: str | None = None,
-    submitted_payload: dict | None = None,
-    next_attempt_at: datetime | None = None,
-) -> bool:
-    """Update application status, optional payload and next attempt, and record an audit event.
-
-    When ``from_status`` is given the update is a compare-and-set: it only applies if the row is still in
-    that status, so a worker that outlived the stalled-application reaper cannot overwrite the reaper's state.
-    Returns False (and writes no event) when nothing was updated.
-
-    Commits and releases database connection immediately.
-    """
-    payload_json = json.dumps(submitted_payload) if submitted_payload is not None else None
-    sql = """
-        UPDATE applications
-        SET status = %s,
-            submitted_payload = COALESCE(%s::jsonb, submitted_payload),
-            next_attempt_at = %s
-        WHERE id = %s
-    """
-    params: tuple = (to_status, payload_json, next_attempt_at, application_id)
-    if from_status is not None:
-        sql += "  AND status = %s\n"
-        params += (from_status,)
-    with get_connection() as conn, conn.cursor() as cur:
-        cur.execute(sql, params)
-        if cur.rowcount == 0:
-            if from_status is not None:
-                logger.warning(
-                    "Application %s not in status %r; skipped transition to %r", application_id, from_status, to_status
-                )
-            return False
-
-        cur.execute(
-            """
-            INSERT INTO application_events (application_id, from_status, to_status, reason)
-            VALUES (%s, %s, %s, %s)
-            """,
-            (application_id, from_status, to_status, reason),
-        )
-        return True
-
-
-def reap_stalled_applications(stalled_threshold_seconds: int = 300) -> int:
-    """Reap applications stuck in 'submitting' beyond threshold seconds.
-
-    Transitions them to 'needs_review' with reason 'worker_timeout_unconfirmed'.
-    Records corresponding application_events.
-    Returns number of reaped applications.
-    """
-    sql = """
-        WITH stalled AS (
-            SELECT id
-            FROM applications
-            WHERE status = 'submitting'
-              AND locked_at < NOW() - make_interval(secs => %s)
-            FOR UPDATE SKIP LOCKED
-        ),
-        updated AS (
-            UPDATE applications a
-            SET status = 'needs_review'
-            FROM stalled s
-            WHERE a.id = s.id
-            RETURNING a.id
-        )
-        INSERT INTO application_events (application_id, from_status, to_status, reason)
-        SELECT id, 'submitting', 'needs_review', 'worker_timeout_unconfirmed'
-        FROM updated
-    """
-    with get_connection() as conn, conn.cursor() as cur:
-        cur.execute(sql, (stalled_threshold_seconds,))
         return cur.rowcount

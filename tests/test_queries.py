@@ -198,6 +198,24 @@ def test_prune_obsolete_companies():
         mock_cur.execute.assert_any_call("DELETE FROM companies WHERE id = ANY(%s)", ([2],))
 
 
+def test_prune_obsolete_companies_refuses_a_mass_deletion():
+    mock_conn = MagicMock()
+    mock_cur = MagicMock()
+    # 40 companies, 10 missing from the seed: 25% is over the 15% limit (6), so nothing is deleted.
+    mock_cur.fetchall.return_value = [(i, f"Co {i}", "greenhouse", f"co{i}") for i in range(40)]
+    mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+    with patch("db.queries.get_connection") as mock_get_conn:
+        mock_get_conn.return_value.__enter__.return_value = mock_conn
+        valid_keys = {("greenhouse", f"co{i}") for i in range(30)}
+        with pytest.raises(RuntimeError, match="10 of 40 companies would be pruned"):
+            queries.prune_obsolete_companies(valid_keys)
+        assert queries.prune_obsolete_companies(valid_keys, max_remove_pct=0.5)  # an intended big prune still works
+
+    deletes = [c for c in mock_cur.execute.call_args_list if c.args[0].startswith("DELETE")]
+    assert len(deletes) == 1
+
+
 def test_get_recent_job_samples():
     mock_conn = MagicMock()
     mock_cur = MagicMock()

@@ -5,23 +5,13 @@ export const handle: Handle = async ({ event, resolve }) => {
   event.locals.supabase = createSupabaseServerClient(event);
   const supabaseReady = isSupabaseConfigured();
 
-  event.locals.getSession = async () => {
-    if (!supabaseReady) return null;
-    const {
-      data: { session }
-    } = await event.locals.supabase.auth.getSession();
-    return session;
-  };
-
   if (supabaseReady) {
     const {
       data: { user }
     } = await event.locals.supabase.auth.getUser();
     event.locals.user = user;
-    event.locals.session = await event.locals.getSession();
   } else {
     event.locals.user = null;
-    event.locals.session = null;
   }
 
   // Support query param transitions with clean URL redirect (e.g. /inbox?demo=true -> /inbox)
@@ -58,7 +48,6 @@ export const handle: Handle = async ({ event, resolve }) => {
 
   if (isLoggedOut) {
     event.locals.user = null;
-    event.locals.session = null;
   } else if ((mockAuth || isDemoSession) && !event.locals.user) {
     event.locals.user = {
       id: 'demo-user-id',

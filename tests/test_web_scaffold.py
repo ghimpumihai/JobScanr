@@ -34,6 +34,14 @@ def test_web_hooks_server_route_guarding():
     assert "redirect(303, '/login')" in content
 
 
+def test_auth_tokens_are_not_written_into_page_data():
+    # A Supabase session holds the access and refresh tokens; nothing on the client needs it.
+    layout = (WEB_ROOT / "src" / "routes" / "+layout.server.ts").read_text(encoding="utf-8")
+    hooks = (WEB_ROOT / "src" / "hooks.server.ts").read_text(encoding="utf-8")
+    assert "session" not in layout.split("return", 1)[1]
+    assert "getSession" not in hooks
+
+
 def test_profile_redirects_to_settings():
     profile_server = WEB_ROOT / "src" / "routes" / "(app)" / "profile" / "+page.server.ts"
     assert profile_server.exists(), "profile/+page.server.ts must exist"

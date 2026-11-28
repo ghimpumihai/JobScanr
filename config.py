@@ -79,137 +79,12 @@ SUPABASE_URL = ""
 SUPABASE_SERVICE_ROLE_KEY = ""
 load_environment()
 
-# Built-in fallback profile for early-career software engineering roles
-DEFAULT_PROFILE = {
-    "titles": [
-        "software engineer",
-        "software developer",
-        "software engineering intern",
-        "junior software engineer",
-        "junior developer",
-        "graduate software engineer",
-        "new grad software engineer",
-        "entry level software engineer",
-        "associate software engineer",
-    ],
-    "levels": [
-        "intern",
-        "internship",
-        "junior",
-        "graduate",
-        "new grad",
-        "new-grad",
-        "entry level",
-        "entry-level",
-        "associate",
-        "trainee",
-        "apprentice",
-    ],
-    "excluded_title_keywords": [
-        "senior",
-        "sr.",
-        "staff",
-        "principal",
-        "lead",
-        "manager",
-        "director",
-        "head of",
-        "vp",
-        "vice president",
-        "architect",
-        "frontend",
-        "front-end",
-        "mobile",
-        "android",
-        "ios",
-        "data scientist",
-        "machine learning",
-        "security",
-        "sales engineer",
-        "solutions",
-        "recruiter",
-        "site reliability",
-        "devops",
-        "qa",
-        "test engineer",
-        "embedded",
-        "hardware",
-    ],
-    "excluded_description_patterns": [
-        r"this (exact )?(role|posting|requisition) may not be",
-        r"advertis\w+ (a )?potential",
-        r"evergreen requisition",
-        r"pipeline requisition",
-    ],
-    "locations": [
-        "remote",
-        "europe",
-        "berlin",
-        "amsterdam",
-        "london",
-        "paris",
-        "barcelona",
-        "stockholm",
-        "dublin",
-        "lisbon",
-        "warsaw",
-        "prague",
-        "vienna",
-        "zurich",
-        "munich",
-        "brussels",
-        "milan",
-        "bucharest",
-        "budapest",
-        "germany",
-        "netherlands",
-    ],
-    "eligible_regions": [
-        "europe",
-        "european union",
-        "eu",
-        "germany",
-        "berlin",
-        "munich",
-        "netherlands",
-        "amsterdam",
-        "united kingdom",
-        "uk",
-        "england",
-        "london",
-        "switzerland",
-        "zurich",
-        "france",
-        "paris",
-        "spain",
-        "barcelona",
-        "sweden",
-        "stockholm",
-        "ireland",
-        "dublin",
-        "portugal",
-        "lisbon",
-        "poland",
-        "warsaw",
-        "czech republic",
-        "czechia",
-        "prague",
-        "austria",
-        "vienna",
-        "belgium",
-        "brussels",
-        "italy",
-        "milan",
-        "romania",
-        "bucharest",
-        "hungary",
-        "budapest",
-    ],
-}
-
 
 def load_profile(path: str | Path | None = None) -> dict:
-    """Load user search preferences from a JSON file, environment variable, or fallback."""
+    """Load search preferences from `path`, PROFILE_PATH, --profile, or the repo's profile.json.
+
+    Raises when the file is missing or not a JSON object: running with other filters would hide the mistake.
+    """
     global PROFILE
     profile_path = None
     if path:
@@ -217,28 +92,21 @@ def load_profile(path: str | Path | None = None) -> dict:
     elif os.environ.get("PROFILE_PATH"):
         profile_path = Path(os.environ["PROFILE_PATH"])
     elif hasattr(sys, "argv") and "--profile" in sys.argv:
-        try:
-            idx = sys.argv.index("--profile")
-            if idx + 1 < len(sys.argv):
-                profile_path = Path(sys.argv[idx + 1])
-        except ValueError:
-            pass
+        idx = sys.argv.index("--profile")
+        if idx + 1 < len(sys.argv):
+            profile_path = Path(sys.argv[idx + 1])
 
     if profile_path is None:
         profile_path = BASE_DIR / "profile.json"
 
-    if profile_path.is_file():
-        try:
-            with open(profile_path, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    PROFILE = loaded
-                    return loaded
-        except Exception:
-            pass
-
-    PROFILE = dict(DEFAULT_PROFILE)
-    return PROFILE
+    try:
+        loaded = json.loads(profile_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot load profile {profile_path}: {exc}") from exc
+    if not isinstance(loaded, dict):
+        raise ValueError(f"profile {profile_path} must be a JSON object")
+    PROFILE = loaded
+    return loaded
 
 
 PROFILE = load_profile()

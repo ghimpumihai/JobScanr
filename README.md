@@ -55,7 +55,7 @@ Only postings that survive *all* of these reach your inbox:
 | 🌍 **Geography** | remote/Europe or one of the listed hub cities and countries |
 | 🛂 **Country restrictions** | *"must be based in the United States"* → rejected; *"right to work in the UK"* → fine |
 
-The defaults live in [`profile.json`](profile.json) (fallback: `DEFAULT_PROFILE` in [`config.py`](config.py); override the path with `PROFILE_PATH` or `--profile`). Each portal user's Settings are layered over those defaults. Start noisy, tune from real digests.
+The defaults live in [`profile.json`](profile.json) (a missing or broken file stops the run; override the path with `PROFILE_PATH` or `--profile`). Each portal user's Settings are layered over those defaults. Start noisy, tune from real digests.
 
 ## Coverage
 

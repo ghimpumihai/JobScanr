@@ -1,24 +1,16 @@
-"""Base ATS submitter interface, domain models, and question mapping engine.
-
-Implements stateless question schema extraction, mapping against candidate profiles,
-and unauthenticated submission lifecycle.
-"""
+"""Screening question models and the engine that maps a candidate profile onto them (for remote fill plans)."""
 
 from __future__ import annotations
 
-import io
 import json
 import logging
 import re
-from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
-import httpx
-
-from models import JobPosting, User
+from models import User
 
 logger = logging.getLogger(__name__)
 
@@ -47,24 +39,6 @@ class ScreeningQuestion:
     options: list[QuestionOption] = field(default_factory=list)
     raw_field_name: str | None = None
     description: str | None = None
-
-
-@dataclass
-class SubmissionResult:
-    status: Literal["ready", "needs_review", "manual_apply"]
-    payload: dict[str, Any] = field(default_factory=dict)
-    unmapped_questions: list[ScreeningQuestion] = field(default_factory=list)
-    reason: str | None = None
-
-
-@dataclass
-class SubmitResponse:
-    status: Literal["submitted", "needs_review", "manual_apply", "stale_closed", "failed"]
-    external_application_id: str | None = None
-    redirect_url: str | None = None
-    reason: str | None = None
-    http_status: int | None = None
-    error_message: str | None = None
 
 
 def get_candidate_names(user: User) -> tuple[str, str, str]:
@@ -349,80 +323,3 @@ def map_screening_question(question: ScreeningQuestion, user: User) -> tuple[Any
 
     # Not confident
     return None, False
-
-
-class BaseSubmitter(ABC):
-    """Abstract submitter for public ATS job applications."""
-
-    def __init__(self, client: httpx.AsyncClient | None = None) -> None:
-        self.client = client
-
-    @abstractmethod
-    async def fetch_questions(self, posting: JobPosting) -> list[ScreeningQuestion]:
-        """Fetch and parse live screening questions for a job posting."""
-        raise NotImplementedError
-
-    @abstractmethod
-    def map_and_validate_payload(
-        self,
-        user: User,
-        posting: JobPosting,
-        questions: list[ScreeningQuestion],
-    ) -> SubmissionResult:
-        """Map candidate profile to ATS fields and validate required questions."""
-        raise NotImplementedError
-
-    @abstractmethod
-    async def submit(
-        self,
-        user: User,
-        posting: JobPosting,
-        payload: dict[str, Any],
-        resume_stream: io.BytesIO,
-        filename: str,
-        content_type: str = "application/pdf",
-    ) -> SubmitResponse:
-        """Submit application payload and in-memory resume stream to ATS endpoint."""
-        raise NotImplementedError
-
-    async def preview_submission(self, user: User, posting: JobPosting) -> SubmissionResult:
-        """Inspect question schema and preview mapping decision without dispatching HTTP POST."""
-        questions = await self.fetch_questions(posting)
-        return self.map_and_validate_payload(user, posting, questions)
-
-
-class ManualApplySubmitter(BaseSubmitter):
-    """Fallback submitter for ATS platforms requiring manual application (Ashby, SmartRecruiters, Teamtailor, Workday, Google)."""
-
-    async def fetch_questions(self, posting: JobPosting) -> list[ScreeningQuestion]:
-        return []
-
-    def map_and_validate_payload(
-        self,
-        user: User,
-        posting: JobPosting,
-        questions: list[ScreeningQuestion],
-    ) -> SubmissionResult:
-        plat = posting.get("ats_platform") or "unknown"
-        return SubmissionResult(
-            status="manual_apply",
-            payload={},
-            unmapped_questions=[],
-            reason=f"Platform '{plat}' requires manual application",
-        )
-
-    async def submit(
-        self,
-        user: User,
-        posting: JobPosting,
-        payload: dict[str, Any],
-        resume_stream: io.BytesIO,
-        filename: str,
-        content_type: str = "application/pdf",
-    ) -> SubmitResponse:
-        plat = posting.get("ats_platform") or "unknown"
-        return SubmitResponse(
-            status="manual_apply",
-            reason=f"Platform '{plat}' requires manual application",
-            redirect_url=posting.get("url"),
-        )

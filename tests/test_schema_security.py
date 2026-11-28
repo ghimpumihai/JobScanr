@@ -41,7 +41,7 @@ def test_users_trigger_refuses_auto_submit():
     assert "resume_confirmed_at" not in fn
     assert "NEW.auto_apply_mode := 'approval_required'" not in fn
     assert "NEW.max_daily_applications IS NULL OR NEW.max_daily_applications NOT BETWEEN 5 AND 25" in fn
-    # The unused worker's claim query still reads the column (D4).
+    # Settings still reads the column.
     assert "ALTER TABLE users ADD COLUMN IF NOT EXISTS resume_confirmed_at TIMESTAMPTZ" in SCHEMA
 
 

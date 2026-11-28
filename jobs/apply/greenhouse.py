@@ -1,13 +1,11 @@
-"""Greenhouse Boards API v1 job application submitter and question schema parser.
+"""Greenhouse Boards API v1 question schema reader, for remote fill plans. Nothing here submits an application:
+Greenhouse accepts applications only with the employer's API key (#48).
 
-API Docs & Endpoints:
 - GET https://boards-api.greenhouse.io/v1/boards/{token}/jobs/{id}?questions=true
-- POST https://boards-api.greenhouse.io/v1/boards/{token}/jobs/{id} (multipart/form-data)
 """
 
 from __future__ import annotations
 
-import io
 import logging
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -15,17 +13,11 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 
 from jobs.apply.base import (
-    BaseSubmitter,
     QuestionOption,
     QuestionType,
     ScreeningQuestion,
-    SubmissionResult,
-    SubmitResponse,
-    get_candidate_names,
-    get_candidate_phone,
-    map_screening_question,
 )
-from models import JobPosting, User
+from models import JobPosting
 
 logger = logging.getLogger(__name__)
 
@@ -62,8 +54,11 @@ def extract_greenhouse_identifiers(posting: JobPosting) -> tuple[str, str]:
     return board_token, job_id
 
 
-class GreenhouseSubmitter(BaseSubmitter):
-    """Submitter for Greenhouse public job boards."""
+class GreenhouseSubmitter:
+    """Reads a Greenhouse posting and its screening questions (the name predates #48; it no longer submits)."""
+
+    def __init__(self, client: httpx.AsyncClient | None = None) -> None:
+        self.client = client
 
     async def fetch_questions(self, posting: JobPosting) -> list[ScreeningQuestion]:
         """Fetch and parse live screening questions for Greenhouse job opening."""
@@ -156,176 +151,3 @@ class GreenhouseSubmitter(BaseSubmitter):
             )
 
         return parsed_questions
-
-    def map_and_validate_payload(
-        self,
-        user: User,
-        posting: JobPosting,
-        questions: list[ScreeningQuestion],
-    ) -> SubmissionResult:
-        """Map user profile into Greenhouse form fields and evaluate question confidence."""
-        board_token, _ = extract_greenhouse_identifiers(posting)
-        _, first_name, last_name = get_candidate_names(user)
-        email = user.get("email") or ""
-        phone = get_candidate_phone(user)
-
-        payload: dict[str, Any] = {
-            "first_name": first_name,
-            "last_name": last_name,
-            "email": email,
-            "phone": phone,
-        }
-        if board_token:
-            payload["mapped_url_token"] = board_token
-
-        unmapped: list[ScreeningQuestion] = []
-        has_captcha = False
-
-        for q in questions:
-            field_name = q.raw_field_name or f"question_{q.id}"
-            clean_label = q.label.lower()
-
-            # Skip standard fields already in base payload
-            if clean_label in ("first name", "last name", "email", "phone", "resume", "cover letter"):
-                continue
-
-            # Detect reCAPTCHA token fields
-            if "recaptcha" in field_name.lower() or "recaptcha" in clean_label:
-                has_captcha = True
-                continue
-
-            mapped_value, is_confident = map_screening_question(q, user)
-            if is_confident and mapped_value is not None:
-                payload[field_name] = mapped_value
-            else:
-                if q.required:
-                    unmapped.append(q)
-
-        if has_captcha:
-            return SubmissionResult(
-                status="manual_apply",
-                payload=payload,
-                unmapped_questions=unmapped,
-                reason="captcha_blocked",
-            )
-
-        if unmapped:
-            return SubmissionResult(
-                status="needs_review",
-                payload=payload,
-                unmapped_questions=unmapped,
-                reason=f"{len(unmapped)} required question(s) unmapped or require manual answer",
-            )
-
-        return SubmissionResult(
-            status="ready",
-            payload=payload,
-            unmapped_questions=[],
-            reason=None,
-        )
-
-    async def submit(
-        self,
-        user: User,
-        posting: JobPosting,
-        payload: dict[str, Any],
-        resume_stream: io.BytesIO,
-        filename: str,
-        content_type: str = "application/pdf",
-    ) -> SubmitResponse:
-        """Submit multipart form application to Greenhouse Boards API."""
-        board_token, job_id = extract_greenhouse_identifiers(posting)
-        if not board_token or not job_id:
-            return SubmitResponse(
-                status="failed",
-                reason="missing_identifiers",
-                error_message="Could not resolve Greenhouse board_token or job_id",
-            )
-
-        url = f"https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs/{job_id}"
-        resume_bytes = resume_stream.getvalue()
-        files = {
-            "resume": (filename, resume_bytes, content_type),
-        }
-
-        # Convert boolean / integer values to string format for form-data, preserving lists
-        data: dict[str, Any] = {}
-        for k, v in payload.items():
-            if isinstance(v, bool):
-                data[k] = "true" if v else "false"
-            elif isinstance(v, (list, tuple)):
-                data[k] = [str(item) for item in v]
-            else:
-                data[k] = str(v)
-
-        async def _send(cli: httpx.AsyncClient) -> httpx.Response:
-            return await cli.post(url, data=data, files=files, timeout=20.0)
-
-        try:
-            if self.client:
-                resp = await _send(self.client)
-            else:
-                async with httpx.AsyncClient() as cli:
-                    resp = await _send(cli)
-        except httpx.RequestError as exc:
-            logger.warning("Network error submitting to Greenhouse: %s", exc)
-            # connect_error: nothing reached Greenhouse, retry is safe. network_error: it may have arrived.
-            connect_failed = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
-            return SubmitResponse(
-                status="failed",
-                reason="connect_error" if connect_failed else "network_error",
-                error_message=str(exc),
-            )
-
-        if resp.status_code in (200, 201):
-            try:
-                res_data = resp.json()
-            except Exception:
-                res_data = {}
-            app_id = res_data.get("id") or res_data.get("application_id")
-            redirect = res_data.get("redirect") or res_data.get("redirect_url")
-            return SubmitResponse(
-                status="submitted",
-                external_application_id=str(app_id) if app_id else None,
-                redirect_url=str(redirect) if redirect else None,
-                http_status=resp.status_code,
-            )
-
-        if resp.status_code == 404:
-            return SubmitResponse(
-                status="stale_closed",
-                reason="job_closed",
-                http_status=404,
-                error_message="Job opening no longer exists on Greenhouse board",
-            )
-
-        resp_text = resp.text.lower()
-        if resp.status_code in (400, 422):
-            if any(term in resp_text for term in ("captcha", "recaptcha", "robot", "turnstile")):
-                return SubmitResponse(
-                    status="manual_apply",
-                    reason="captcha_blocked",
-                    http_status=resp.status_code,
-                    error_message=resp.text,
-                )
-            return SubmitResponse(
-                status="needs_review",
-                reason="validation_error",
-                http_status=resp.status_code,
-                error_message=resp.text,
-            )
-
-        if resp.status_code == 429:
-            return SubmitResponse(
-                status="failed",
-                reason="rate_limited",
-                http_status=429,
-                error_message=resp.text,
-            )
-
-        return SubmitResponse(
-            status="failed",
-            reason="server_error",
-            http_status=resp.status_code,
-            error_message=resp.text,
-        )
