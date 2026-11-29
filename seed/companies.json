@@ -3372,10 +3372,10 @@
     "ats_identifier": "brinc"
   },
   {
-    "company_name": "Brink",
-    "career_url": "https://brinks.wd5.myworkdayjobs.com/brinkscareersus",
+    "company_name": "Brink's",
+    "career_url": "https://brinks.wd5.myworkdayjobs.com/BrinksGlobalCareers",
     "ats_platform": "workday",
-    "ats_identifier": "brinks|wd5|brinkscareersus"
+    "ats_identifier": "brinks|wd5|BrinksGlobalCareers"
   },
   {
     "company_name": "Bristol Myers Squibb",
@@ -11280,10 +11280,10 @@
     "ats_identifier": "lendbuzz"
   },
   {
-    "company_name": "LendingClub",
-    "career_url": "https://lendingclub.wd1.myworkdayjobs.com/external",
+    "company_name": "Happen Bank",
+    "career_url": "https://happen.wd1.myworkdayjobs.com/External",
     "ats_platform": "workday",
-    "ats_identifier": "lendingclub|wd1|external"
+    "ats_identifier": "happen|wd1|External"
   },
   {
     "company_name": "Lennar Corporation",
