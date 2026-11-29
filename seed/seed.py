@@ -15,7 +15,6 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from config import DB_ENV, setup_logging
 from db import queries
-from seed.board_rekeys import apply_board_rekeys, load_board_rekeys
 
 logger = logging.getLogger(__name__)
 
@@ -35,11 +34,10 @@ def main() -> int:
     args = parser.parse_args()
 
     companies = json.loads(SEED_FILE.read_text())
-    legacy_keys = apply_board_rekeys(companies, load_board_rekeys())
     written = queries.upsert_companies(companies)
     logger.info("Seeded %d rows (env: %s).", written, DB_ENV)
     # Prune obsolete rows not present in seed/companies.json (e.g. ATS migrations or dropped boards)
-    valid_keys = {(c["ats_platform"], c["ats_identifier"]) for c in companies} | legacy_keys
+    valid_keys = {(c["ats_platform"], c["ats_identifier"]) for c in companies}
     try:
         pruned = queries.prune_obsolete_companies(valid_keys, args.max_remove_pct)
         for p in pruned:
