@@ -649,9 +649,9 @@
   },
   {
     "company_name": "Aircall",
-    "career_url": "https://jobs.lever.co/aircall",
-    "ats_platform": "lever",
-    "ats_identifier": "aircall"
+    "career_url": "https://job-boards.greenhouse.io/aircallioinc",
+    "ats_platform": "greenhouse",
+    "ats_identifier": "aircallioinc"
   },
   {
     "company_name": "AirCapture",
@@ -12180,10 +12180,10 @@
     "ats_identifier": "maxima"
   },
   {
-    "company_name": "Maximor AI",
-    "career_url": "https://jobs.ashbyhq.com/maximor",
+    "company_name": "Hyphenate",
+    "career_url": "https://jobs.ashbyhq.com/hyphenate",
     "ats_platform": "ashby",
-    "ats_identifier": "maximor"
+    "ats_identifier": "hyphenate"
   },
   {
     "company_name": "Maxinsights",
@@ -12642,10 +12642,10 @@
     "ats_identifier": "mintlify"
   },
   {
-    "company_name": "MintMCP",
-    "career_url": "https://jobs.ashbyhq.com/mintmcp",
+    "company_name": "Mintive",
+    "career_url": "https://jobs.ashbyhq.com/mintive",
     "ats_platform": "ashby",
-    "ats_identifier": "mintmcp"
+    "ats_identifier": "mintive"
   },
   {
     "company_name": "MIO Partners",
@@ -13279,9 +13279,9 @@
   },
   {
     "company_name": "Nectar Social",
-    "career_url": "https://jobs.ashbyhq.com/nectar-social",
+    "career_url": "https://jobs.ashbyhq.com/nectar",
     "ats_platform": "ashby",
-    "ats_identifier": "nectar-social"
+    "ats_identifier": "nectar"
   },
   {
     "company_name": "Neighbor",
@@ -15576,10 +15576,10 @@
     "ats_identifier": "prysmiangroup|wd3|careers"
   },
   {
-    "company_name": "Pryzm",
-    "career_url": "https://jobs.ashbyhq.com/pryzm",
+    "company_name": "Belisar",
+    "career_url": "https://jobs.ashbyhq.com/belisar",
     "ats_platform": "ashby",
-    "ats_identifier": "pryzm"
+    "ats_identifier": "belisar"
   },
   {
     "company_name": "PSECU",
@@ -20233,9 +20233,9 @@
   },
   {
     "company_name": "Urban Sports Club",
-    "career_url": "https://boards.greenhouse.io/urbansportsclub",
+    "career_url": "https://job-boards.greenhouse.io/usc",
     "ats_platform": "greenhouse",
-    "ats_identifier": "urbansportsclub"
+    "ats_identifier": "usc"
   },
   {
     "company_name": "US Acute Care Solutions",
