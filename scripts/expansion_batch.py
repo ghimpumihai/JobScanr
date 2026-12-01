@@ -20,7 +20,8 @@ CONCURRENCY = 12
 TIMEOUT = 15.0
 UA = "JobScanr/0.1 (personal job alert; contact: local-user)"
 
-CANDIDATES_FILE = "/tmp/opencode/candidates.json"
+# Given on the command line, relative to where you run it: not a fixed path in a shared /tmp another user can pre-create.
+CANDIDATES_FILE = sys.argv[1] if len(sys.argv) > 1 else "candidates.json"
 
 
 def slugify(name: str) -> str:

@@ -5,6 +5,10 @@ on:
   pull_request:
     branches: [main]
 
+# Read-only by default; a job that needs more says so itself.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true

@@ -6,6 +6,8 @@ export default defineConfig({
   envDir: '../',
   server: {
     port: 5173,
-    host: true
+    // localhost only: with VITE_MOCK_AUTH in the shared .env, a LAN-reachable dev server would skip login.
+    // Set VITE_DEV_HOST=true to expose it deliberately (WSL, containers).
+    host: process.env.VITE_DEV_HOST === 'true'
   }
 });

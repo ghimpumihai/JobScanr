@@ -13,6 +13,7 @@ import re
 
 import httpx
 
+from ats_identifiers import identifier_error
 from scripts.validate_companies import (
     ALIASES,
     CHECKS,
@@ -176,6 +177,11 @@ async def verify_ats(client: httpx.AsyncClient, platform: str, ident: str) -> tu
     check = CHECKS.get(platform)
     if not check:
         return False, f"unsupported platform {platform}"
+    problem = identifier_error(
+        platform, ident
+    )  # search results and LLM output are untrusted: never put them in a URL unchecked
+    if problem:
+        return False, f"invalid identifier {ident!r}: {problem}"
     try:
         return await check(client, ident)
     except Exception as exc:
@@ -411,7 +417,7 @@ async def triage_company_with_ai(
                     res["status"] = "recovered_by_ai"
                     res["new_platform"] = plat
                     res["new_ident"] = ident
-                    res["new_career_url"] = llm_analysis.get("career_url") or construct_career_url(plat, ident)
+                    res["new_career_url"] = construct_career_url(plat, ident)  # never the LLM-supplied URL
                     res["verification_detail"] = detail
                     res["reason"] = f"AI discovered & verified on {plat}/{ident}: {llm_analysis.get('reason', '')}"
                     return res

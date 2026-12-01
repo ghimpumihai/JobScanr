@@ -41,7 +41,7 @@ def safe_object_path(storage_path: str, owner_id: str) -> str:
     segments = clean.split("/")
     if len(segments) < 2 or any(seg in ("", ".", "..") for seg in segments):
         raise ValueError("storage_path must be <owner>/<file> without empty or dot segments")
-    if any(ch in clean for ch in ("\\", "%")) or any(ord(ch) < 32 for ch in clean):
+    if any(ch in clean for ch in ("\\", "%", "?", "#")) or any(ord(ch) < 32 for ch in clean):
         raise ValueError("storage_path contains forbidden characters")
     if segments[0].lower() != str(owner_id).strip().lower():
         raise ValueError("storage_path is outside the owner's folder")

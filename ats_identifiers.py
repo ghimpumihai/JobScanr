@@ -10,6 +10,8 @@ Unchecked, a value like ``x@evil.example#`` in the Workday tenant position chang
 import re
 from urllib.parse import urlsplit
 
+from net_safety import UnsafeUrlError, check_url_syntax
+
 _SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 _TENANT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,99}")
 _WD_RE = re.compile(r"wd[0-9]{1,3}")
@@ -42,6 +44,10 @@ def identifier_error(platform: str, ident: object) -> str | None:
             parts = urlsplit(ident)
             if parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.password:
                 return "Teamtailor URL identifier must be https without credentials"
+            try:
+                check_url_syntax(ident, require_https=True)  # also no loopback, private or metadata address literals
+            except UnsafeUrlError as exc:
+                return f"Teamtailor URL identifier is not a public https URL: {exc}"
             return None
         if not _LABEL_RE.fullmatch(ident):
             return "Teamtailor identifier must be a lowercase tenant label or an https URL"

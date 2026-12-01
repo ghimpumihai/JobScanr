@@ -43,7 +43,7 @@
     const timer = setInterval(() => (progress = Math.min(progress + 1, STEPS.length - 1)), 6000);
     try {
       const r = await startUnlessClosed(
-        () => call('remoteStart', { id: String(role.id) }),
+        () => call('remoteStart', { id: String(role.id), consent: data.consent }),
         (id) => call('remoteEnd', { id: String(id) }),
         () => mounted
       );

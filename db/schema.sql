@@ -188,6 +188,11 @@ CREATE TABLE IF NOT EXISTS remote_apply_sessions (
     ended_at                TIMESTAMPTZ
 );
 
+-- HMAC of (row id, provider, provider_session_id) made by the web server when it creates the provider session.
+-- Users can write provider_session_id (the web app saves it with their own session), so the server only uses an id
+-- whose signature it can verify; a user cannot sign an id they did not get from the provider.
+ALTER TABLE remote_apply_sessions ADD COLUMN IF NOT EXISTS provider_session_sig TEXT;
+
 -- One open session per application, so two tabs cannot fill the same form twice.
 CREATE UNIQUE INDEX IF NOT EXISTS uq_remote_apply_sessions_open
     ON remote_apply_sessions (application_id) WHERE status = 'open';
@@ -413,31 +418,89 @@ CREATE POLICY "job_postings_select_authenticated" ON job_postings
     FOR SELECT TO authenticated
     USING (true);
 
+-- Grants. Each statement runs on its own: one the applier lacks the right to run is skipped with a WARNING and
+-- the rest still apply (a single exception handler around the whole block used to skip every later statement
+-- silently, leaving Supabase's default ALL grants in place). tests/test_schema_postgres.py checks the result.
 DO $$
+DECLARE
+    stmt TEXT;
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
-        REVOKE ALL ON companies, job_postings FROM anon;
-        REVOKE ALL ON workday_board_state, workday_pod_backoff FROM anon;
-        REVOKE ALL ON application_fill_plans, remote_apply_sessions FROM anon;
-        REVOKE ALL ON user_answers FROM anon;
+        FOREACH stmt IN ARRAY ARRAY[
+            'REVOKE ALL ON companies, job_postings FROM anon',
+            'REVOKE ALL ON workday_board_state, workday_pod_backoff FROM anon',
+            'REVOKE ALL ON application_fill_plans, remote_apply_sessions FROM anon',
+            'REVOKE ALL ON user_answers FROM anon'
+        ] LOOP
+            BEGIN
+                EXECUTE stmt;
+            EXCEPTION WHEN insufficient_privilege THEN
+                RAISE WARNING 'schema.sql: not applied (%): %', stmt, SQLERRM;
+            END;
+        END LOOP;
     END IF;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-        REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON companies, job_postings FROM authenticated;
-        REVOKE ALL ON workday_board_state, workday_pod_backoff FROM authenticated;
-        REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON application_fill_plans FROM authenticated;
-        -- Column grants: started_at always comes from its default and is never changed, so the daily cap,
-        -- which counts a user's rows by started_at, cannot be dodged with the public anon key.
-        REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON remote_apply_sessions FROM authenticated;
-        GRANT INSERT (application_id, user_id, provider) ON remote_apply_sessions TO authenticated;
-        GRANT UPDATE (provider_session_id, status, fields_planned, fields_filled, fields_unfilled,
-                      fields_changed_by_user, captcha_seen, error, ended_at) ON remote_apply_sessions TO authenticated;
-        REVOKE INSERT, UPDATE, TRUNCATE ON user_answers FROM authenticated;
-        GRANT UPDATE (answer, updated_at) ON user_answers TO authenticated;
+        FOREACH stmt IN ARRAY ARRAY[
+            'REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON companies, job_postings FROM authenticated',
+            'REVOKE ALL ON workday_board_state, workday_pod_backoff FROM authenticated',
+            'REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON application_fill_plans FROM authenticated',
+            -- Column grants: started_at always comes from its default and is never changed, so the daily cap,
+            -- which counts a user's rows by started_at, cannot be dodged with the public anon key.
+            'REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON remote_apply_sessions FROM authenticated',
+            'GRANT INSERT (application_id, user_id, provider) ON remote_apply_sessions TO authenticated',
+            'GRANT UPDATE (provider_session_id, provider_session_sig, status, fields_planned, fields_filled, fields_unfilled, fields_changed_by_user, captcha_seen, error, ended_at) ON remote_apply_sessions TO authenticated',
+            'REVOKE INSERT, UPDATE, TRUNCATE ON user_answers FROM authenticated',
+            'GRANT UPDATE (answer, updated_at) ON user_answers TO authenticated',
+            -- users: an allow-list of what Settings writes, so a column added to users later is not user-writable
+            -- by default (email, auth_user_id, gdpr_consent_at, max_apps_per_company and the rest are the backend's).
+            -- The trigger below still bounds resume_storage_path, auto_apply_mode and max_daily_applications.
+            'REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON users FROM authenticated',
+            'GRANT UPDATE (resume_storage_path, resume_filename, resume_content_type, resume_uploaded_at, resume_data, profile_filters, screening_defaults, auto_apply_mode, max_daily_applications, llm_drafts_enabled) ON users TO authenticated'
+        ] LOOP
+            BEGIN
+                EXECUTE stmt;
+            EXCEPTION WHEN insufficient_privilege THEN
+                RAISE WARNING 'schema.sql: not applied (%): %', stmt, SQLERRM;
+            END;
+        END LOOP;
     END IF;
-EXCEPTION
-    WHEN insufficient_privilege THEN
-        NULL;
 END $$;
+
+-- A finished fill session stays finished: users can write status (the web app closes its own session), but
+-- reopening one after the kill switch expired it, or after the daily cap counted it, is never legitimate.
+CREATE OR REPLACE FUNCTION protect_remote_apply_session_status() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.status <> 'open' AND NEW.status IS DISTINCT FROM OLD.status THEN
+        RAISE EXCEPTION 'a finished fill session cannot change status' USING ERRCODE = 'P0001';
+    END IF;
+    RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS remote_apply_session_status ON remote_apply_sessions;
+CREATE TRIGGER remote_apply_session_status
+    BEFORE UPDATE OF status ON remote_apply_sessions
+    FOR EACH ROW EXECUTE FUNCTION protect_remote_apply_session_status();
+
+-- Daily cap of remote fill sessions per user (DAILY_CAP in web/src/lib/server/remoteApply/session.ts). The web app
+-- counts first, but parallel starts all read the same count, so the cap is enforced here: inserts are serialized per
+-- user with an advisory lock and counted again. The web app turns this error (code P0001) into its 429 message.
+CREATE OR REPLACE FUNCTION enforce_remote_apply_daily_cap() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtext('remote_apply_daily_cap'), NEW.user_id::int);
+    IF (SELECT count(*) FROM remote_apply_sessions
+        WHERE user_id = NEW.user_id
+          AND started_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') >= 5 THEN
+        RAISE EXCEPTION 'remote apply daily cap reached' USING ERRCODE = 'P0001';
+    END IF;
+    RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS remote_apply_daily_cap ON remote_apply_sessions;
+CREATE TRIGGER remote_apply_daily_cap
+    BEFORE INSERT ON remote_apply_sessions
+    FOR EACH ROW EXECUTE FUNCTION enforce_remote_apply_daily_cap();
 
 -- users: the fill-plan step downloads users.resume_storage_path with the service-role key (which bypasses
 -- storage RLS), so a user may only point it at their own folder in the resumes bucket. Users can update their

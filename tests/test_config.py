@@ -119,3 +119,43 @@ def test_load_profile_refuses_a_missing_or_broken_file(tmp_path):
     for path, message in ((tmp_path / "missing.json", "cannot load"), (broken, "cannot load"), (listed, "object")):
         with pytest.raises(ValueError, match=message):
             config.load_profile(path)
+
+
+def _isolated_config(monkeypatch, tmp_path, *, env=None, stage=None):
+    """config pointed at a temp dir with the given .env / .env.stage files; its globals restored afterwards."""
+    import config
+
+    for name in ("DB_ENV", "DATABASE_URL", "DIGEST_EMAIL", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"):
+        monkeypatch.setattr(config, name, getattr(config, name))
+    monkeypatch.setattr(config, "BASE_DIR", tmp_path)
+    for name in ("DATABASE_URL_STAGING", "DIGEST_EMAIL_TEST", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    # What importing config does for a real checkout: production's values are already in the environment.
+    monkeypatch.setenv("DATABASE_URL", "postgresql://prod.example/db")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "prod-service-role-key")
+    if env:
+        (tmp_path / ".env").write_text(env)
+    if stage:
+        (tmp_path / ".env.stage").write_text(stage)
+    return config
+
+
+def test_staging_without_env_stage_never_falls_back_to_production(monkeypatch, tmp_path):
+    config = _isolated_config(monkeypatch, tmp_path, env="DATABASE_URL=postgresql://prod.example/db\n")
+    assert config.load_environment(staging=True) == "staging"
+    assert config.DATABASE_URL == ""  # fails loudly in db.queries instead of writing to production
+    assert config.SUPABASE_SERVICE_ROLE_KEY == ""  # production's key stays out of a staging run
+
+
+def test_staging_uses_its_own_file_and_prefers_database_url_staging(monkeypatch, tmp_path):
+    config = _isolated_config(
+        monkeypatch,
+        tmp_path,
+        stage="DATABASE_URL=postgresql://stage.example/db\nSUPABASE_SERVICE_ROLE_KEY=stage-key\n",
+    )
+    config.load_environment(staging=True)
+    assert config.DATABASE_URL == "postgresql://stage.example/db"
+    assert config.SUPABASE_SERVICE_ROLE_KEY == "stage-key"
+    monkeypatch.setenv("DATABASE_URL_STAGING", "postgresql://explicit-stage.example/db")
+    config.load_environment(staging=True)
+    assert config.DATABASE_URL == "postgresql://explicit-stage.example/db"

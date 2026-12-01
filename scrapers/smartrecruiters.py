@@ -28,6 +28,10 @@ def _format_location(location_dict: dict | None) -> str | None:
     return ", ".join(parts) if parts else (full_loc or None)
 
 
+# The API names its own total: a board that never ends must not hold a scrape worker forever (100 postings a page).
+MAX_PAGES = 100
+
+
 class SmartRecruitersClient(BaseClient):
     async def get_jobs(self, ats_identifier: str) -> list[JobPosting]:
         base_url = f"https://api.smartrecruiters.com/v1/companies/{ats_identifier}/postings"
@@ -35,7 +39,7 @@ class SmartRecruitersClient(BaseClient):
         limit = 100
         jobs: list[JobPosting] = []
 
-        while True:
+        for _ in range(MAX_PAGES):
             r = await self.request_with_retry(
                 "GET",
                 base_url,

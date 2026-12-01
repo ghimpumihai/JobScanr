@@ -105,3 +105,19 @@ async def test_smartrecruiters_get_job_detail():
         assert "We are hiring a junior SWE." in detail["descriptionHtml"]
         assert "Python" in detail["descriptionHtml"]
         assert detail["externalUrl"] == "https://jobs.smartrecruiters.com/TestCo/1001-junior-software-engineer"
+
+
+@pytest.mark.anyio
+async def test_smartrecruiters_get_jobs_stops_at_the_page_cap():
+    """An API that always claims more postings must not hold a scrape worker forever."""
+    from scrapers import smartrecruiters
+
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"totalFound": 10**9, "content": [{"id": str(len(requests)), "name": "Dev"}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        jobs = await SmartRecruitersClient(http).get_jobs("endless")
+    assert len(requests) == smartrecruiters.MAX_PAGES == len(jobs)

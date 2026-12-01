@@ -125,7 +125,8 @@ def test_resume_path_must_stay_in_the_users_own_folder(db):
 
 def test_a_user_cannot_redirect_their_digest_to_another_address(db):
     conn, ids = db
-    with pytest.raises(psycopg.errors.RaiseException, match="email"):
+    # email is not on the allow-list of columns a user may write (the trigger is a second line of defence).
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
         run_as(conn, ids["a_auth"], "UPDATE users SET email = 'victim@example.com' WHERE id = %s", (ids["a_user"],))
 
 
@@ -155,3 +156,114 @@ def test_touch_seen_jobs_refreshes_last_seen_at(db, monkeypatch):
     with conn.cursor() as cur:
         cur.execute("SELECT last_seen_at > NOW() - INTERVAL '1 minute' FROM job_postings WHERE id = %s", (ids["job"],))
         assert cur.fetchone()[0] is True
+
+
+def test_the_daily_cap_of_remote_sessions_is_enforced_by_the_database(db):
+    conn, ids = db
+    insert = "INSERT INTO remote_apply_sessions (application_id, user_id, provider) VALUES (%s, %s, 'browserbase')"
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO remote_apply_sessions (application_id, user_id, provider, status) "
+            "SELECT %s, %s, 'browserbase', 'expired' FROM generate_series(1, 5)",
+            (ids["a_app"], ids["a_user"]),
+        )
+    try:
+        with pytest.raises(psycopg.errors.RaiseException):
+            run_as(conn, ids["a_auth"], insert, (ids["a_app"], ids["a_user"]))
+        assert run_as(conn, ids["b_auth"], insert, (ids["b_app"], ids["b_user"])) == 1  # the cap is per user
+    finally:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM remote_apply_sessions WHERE user_id IN (%s, %s)", (ids["a_user"], ids["b_user"]))
+
+
+# Every column the Settings page writes (web/src/routes/(app)/settings/+page.server.ts), in the shapes it writes them.
+SETTINGS_WRITES = [
+    "screening_defaults = '{}'::jsonb, profile_filters = '{}'::jsonb, resume_data = '{}'::jsonb",
+    "resume_storage_path = '{auth}/cv.pdf', resume_filename = 'cv.pdf', resume_content_type = 'application/pdf', "
+    "resume_uploaded_at = NOW()",
+    "auto_apply_mode = 'disabled'",
+    "llm_drafts_enabled = TRUE",
+]
+
+
+@pytest.mark.parametrize("assignment", SETTINGS_WRITES)
+def test_what_settings_writes_stays_writable(db, assignment):
+    conn, ids = db
+    sql = f"UPDATE users SET {assignment.replace('{auth}', str(ids['a_auth']))} WHERE id = %s"
+    assert run_as(conn, ids["a_auth"], sql, (ids["a_user"],)) == 1
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "auth_user_id = gen_random_uuid()",
+        "gdpr_consent_at = NOW()",
+        "max_apps_per_company = 99",
+        "resume_confirmed_at = NOW()",
+        "created_at = NOW()",
+    ],
+)
+def test_a_user_cannot_write_columns_outside_the_allow_list(db, assignment):
+    conn, ids = db
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        run_as(conn, ids["a_auth"], f"UPDATE users SET {assignment} WHERE id = %s", (ids["a_user"],))
+
+
+def test_authenticated_has_no_table_wide_privileges_on_the_tables_the_schema_locks_down(db):
+    """Every REVOKE/GRANT ran: a skipped one would leave Supabase's default ALL grants in place."""
+    conn, _ = db
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT table_name, privilege_type FROM information_schema.table_privileges
+            WHERE grantee = 'authenticated' AND table_schema = 'public'
+              AND table_name IN ('users', 'remote_apply_sessions', 'user_answers', 'companies', 'job_postings',
+                                 'application_fill_plans')
+              AND privilege_type IN ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE')
+            """
+        )
+        # Only user_answers keeps a table-wide privilege: DELETE of one's own saved answers, bounded by its policy.
+        assert cur.fetchall() == [("user_answers", "DELETE")]
+        cur.execute(
+            """
+            SELECT column_name FROM information_schema.column_privileges
+            WHERE grantee = 'authenticated' AND table_name = 'remote_apply_sessions' AND privilege_type = 'UPDATE'
+            """
+        )
+        assert "started_at" not in {r[0] for r in cur.fetchall()}
+
+
+def test_a_finished_fill_session_cannot_be_reopened(db):
+    conn, ids = db
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO remote_apply_sessions (application_id, user_id, provider, status) "
+            "VALUES (%s, %s, 'browserbase', 'expired') RETURNING id",
+            (ids["b_app"], ids["b_user"]),
+        )
+        row = cur.fetchone()[0]
+    try:
+        with pytest.raises(psycopg.errors.RaiseException, match="finished"):
+            run_as(conn, ids["b_auth"], "UPDATE remote_apply_sessions SET status = 'open' WHERE id = %s", (row,))
+    finally:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM remote_apply_sessions WHERE id = %s", (row,))
+
+
+def test_an_open_fill_session_can_still_be_closed_by_its_owner(db):
+    conn, ids = db
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO remote_apply_sessions (application_id, user_id, provider) "
+            "VALUES (%s, %s, 'browserbase') RETURNING id",
+            (ids["b_app"], ids["b_user"]),
+        )
+        row = cur.fetchone()[0]
+    try:
+        assert (
+            run_as(conn, ids["b_auth"], "UPDATE remote_apply_sessions SET status = 'abandoned' WHERE id = %s", (row,))
+            == 1
+        )
+    finally:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM remote_apply_sessions WHERE id = %s", (row,))

@@ -795,3 +795,14 @@ async def test_an_exact_match_replaces_a_similar_link_from_the_previous_plan():
     previous = {"for_user": [{**_personal("Expected salary?"), "memory_id": 1, "memory_match": "similar"}]}
     entries, new, requests, _ = await _link([_personal("Expected salary?")], [SALARY, exact], previous=previous)
     assert (entries[0]["memory_id"], entries[0]["memory_match"], new, requests) == (2, "exact", [], [])
+
+
+def test_one_users_backlog_cannot_take_the_whole_groq_budget():
+    drafter = fill_plan.Drafter(httpx.AsyncClient(), "k", "m")
+    for _ in range(fill_plan.GROQ_CALLS_PER_USER):
+        assert drafter.can_call(1)
+        drafter.use_call(1)
+    assert not drafter.can_call(1)  # user 1 has had its share
+    assert drafter.can_call(2) and drafter.calls_left == fill_plan.GROQ_CALLS_PER_RUN - fill_plan.GROQ_CALLS_PER_USER
+    drafter.calls_left = 0
+    assert not drafter.can_call(2)  # the whole run's budget still applies

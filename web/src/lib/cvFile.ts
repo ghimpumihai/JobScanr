@@ -1,5 +1,7 @@
-// Keep limits equal to jobs/apply/cv_security.py (tests/test_web_scaffold.py checks). Active content is
-// scanned by the worker before each submission, not here.
+// Keep limits equal to jobs/apply/cv_security.py (tests/test_web_scaffold.py checks). This checks size, extension and
+// magic bytes only. The active-content scan (PDF JavaScript, macros) is jobs/apply/cv_security.py's, and it runs when
+// the fill-plan step reads the CV for drafts; the CV that remote fill uploads is the user's own file, to their own
+// chosen employer, and is not scanned.
 export const MAX_CV_SIZE = 2 * 1024 * 1024;
 const MAX_FILENAME_LENGTH = 120;
 

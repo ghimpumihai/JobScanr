@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from config import DB_ENV, setup_logging
 from db import queries
+from scripts.validate_seed_schema import validate_companies
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,13 @@ def main() -> int:
     args = parser.parse_args()
 
     companies = json.loads(SEED_FILE.read_text())
+    errors = validate_companies(
+        companies
+    )  # the bot PR path never passes through CI's validate-seed gate before seeding
+    if errors:
+        for err in errors[:10]:
+            logger.error("Refusing to seed: %s", err)
+        return 1
     written = queries.upsert_companies(companies)
     logger.info("Seeded %d rows (env: %s).", written, DB_ENV)
     # Prune obsolete rows not present in seed/companies.json (e.g. ATS migrations or dropped boards)
