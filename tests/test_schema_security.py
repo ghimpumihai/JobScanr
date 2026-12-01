@@ -166,6 +166,9 @@ def test_remote_apply_sessions_are_owned_and_one_open_per_application():
     assert {c.strip() for c in insert[1].split(",")} == {"application_id", "user_id", "provider"}
     updatable = {c.strip() for c in update[1].split(",")}
     assert not updatable & {"started_at", "user_id", "application_id", "provider", "id"}
+    # The server signs the provider session id it saves; the web app writes both with the user's own session.
+    assert {"provider_session_id", "provider_session_sig"} <= updatable
+    assert "ALTER TABLE remote_apply_sessions ADD COLUMN IF NOT EXISTS provider_session_sig TEXT" in SCHEMA
     assert re.search(
         r"CREATE UNIQUE INDEX IF NOT EXISTS uq_remote_apply_sessions_open\s+"
         r"ON remote_apply_sessions \(application_id\) WHERE status = 'open'",
@@ -194,3 +197,16 @@ def test_user_answers_are_owned_and_only_their_answer_can_change():
     assert "REVOKE ALL ON user_answers FROM anon" in SCHEMA
     assert "REVOKE INSERT, UPDATE, TRUNCATE ON user_answers FROM authenticated" in SCHEMA
     assert "GRANT UPDATE (answer, updated_at) ON user_answers TO authenticated" in SCHEMA
+
+
+def test_remote_apply_daily_cap_is_enforced_by_an_insert_trigger():
+    # The web app counts first, but parallel starts all read the same count: the database serializes and recounts.
+    fn = SCHEMA[SCHEMA.index("CREATE OR REPLACE FUNCTION enforce_remote_apply_daily_cap()") :].split("END $$;", 1)[0]
+    assert "pg_advisory_xact_lock" in fn
+    assert ">= 5" in fn and "date_trunc('day', now() AT TIME ZONE 'UTC')" in fn
+    assert "ERRCODE = 'P0001'" in fn
+    assert re.search(
+        r"CREATE TRIGGER remote_apply_daily_cap\s+BEFORE INSERT ON remote_apply_sessions\s+"
+        r"FOR EACH ROW EXECUTE FUNCTION enforce_remote_apply_daily_cap\(\)",
+        SCHEMA,
+    )

@@ -8,7 +8,7 @@ import { MAX_CV_SIZE } from '$lib/cvFile';
 import { safeHttpUrl } from '$lib/safeUrl';
 import { captchaVisible, isConfirmation } from './detect';
 import { fillPage, normalizeQuestion, type FillPlan, type FillProfile } from './fill';
-import { getProvider, SESSION_SECONDS, type Connection, type RemoteProvider } from './provider';
+import { getProvider, isSignedSession, SESSION_SECONDS, signSession, type Connection, type RemoteProvider } from './provider';
 
 export const DAILY_CAP = 5;
 // Only the ATS-hosted form pages, so the remote browser is never sent anywhere else.
@@ -17,6 +17,16 @@ const FORM_HOSTS: Record<string, string> = {
   lever: 'jobs.lever.co',
   ashby: 'jobs.ashbyhq.com'
 };
+
+/** True when `url` is https on this platform's form host: where the remote browser may type details and upload a CV. */
+export function onFormHost(url: string, platform: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && u.hostname === FORM_HOSTS[platform];
+  } catch {
+    return false;
+  }
+}
 
 /** Swapped in tests; nothing else changes them. */
 export const deps = {
@@ -122,8 +132,7 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
     .eq('user_id', user.id)
     .gte('started_at', midnight.toISOString());
   if (countError) throw new RemoteError(500, 'Could not check your daily limit.');
-  // shortcut: the count and the insert are separate requests, so two starts in the same second can both pass and a
-  // user can reach DAILY_CAP + 1 or so; enforce it with an insert trigger before the pilot grows beyond ~5 users.
+  // Parallel starts all read this count; the insert trigger remote_apply_daily_cap (db/schema.sql) is the real limit.
   if ((count ?? 0) >= DAILY_CAP) throw new RemoteError(429, `You have used all ${DAILY_CAP} fills for today.`);
 
   if (!user.resume_storage_path) throw new RemoteError(422, 'Upload a CV in Settings first.');
@@ -180,11 +189,12 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
     .eq('application_id', app.id)
     .eq('status', 'open')
     .lt('started_at', new Date(deps.now().getTime() - SESSION_SECONDS * 1000).toISOString())
-    .select('provider, provider_session_id');
+    .select('id, provider, provider_session_id, provider_session_sig');
   for (const s of stale ?? []) {
     // try, not .catch: getProvider throws at once when that provider is no longer configured.
     try {
-      if (s.provider_session_id) await deps.provider(s.provider).release(s.provider_session_id);
+      // Only an id this server signed: the column is user-writable.
+      if (isSignedSession(s)) await deps.provider(s.provider).release(s.provider_session_id);
     } catch {
       // best effort: the provider's own timeout ends it anyway
     }
@@ -196,6 +206,7 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
     .single();
   if (insertError || !row) {
     if (insertError?.code === '23505') throw new RemoteError(409, 'A fill session is already open for this application.');
+    if (insertError?.code === 'P0001') throw new RemoteError(429, `You have used all ${DAILY_CAP} fills for today.`);
     throw new RemoteError(500, 'Could not start a fill session.');
   }
   const finish = (status: SessionState, extra: Record<string, unknown> = {}) =>
@@ -206,7 +217,10 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
   try {
     const created = await provider.create();
     providerId = created.id;
-    const { error: saveError } = await sb.from('remote_apply_sessions').update({ provider_session_id: providerId }).eq('id', row.id);
+    const { error: saveError } = await sb
+      .from('remote_apply_sessions')
+      .update({ provider_session_id: providerId, provider_session_sig: signSession(row.id, provider.name, providerId) })
+      .eq('id', row.id);
     // Without the ID no later check could find or release this session, so stop here.
     if (saveError) throw new Error('could not save the provider session id');
     browser = await deps.connect(created.connection);
@@ -218,6 +232,13 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
       throw new RemoteError(410, 'This posting is no longer open.');
     }
     await page.locator('input, textarea, select').first().waitFor({ state: 'attached', timeout: 20_000 }).catch(() => {});
+    // A redirect (server or script) off the ATS must not get the CV and details: the allowlist above only covers the
+    // address we opened, not where the page ended up.
+    if (!onFormHost(page.url(), platform)) {
+      await provider.release(providerId).catch(() => {});
+      await finish('error', { error: 'left_ats' });
+      throw new RemoteError(502, 'The form moved to another site, so nothing was filled. Use the Apply link instead.');
+    }
     const result = await deps.fill(page, plan, profile, cv);
     const captcha = await deps.captchaVisible(page);
     await sb
@@ -266,11 +287,17 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
 export async function checkSession(sb: SupabaseClient, sessionId: number, final = false): Promise<{ state: CheckState; captcha?: boolean }> {
   const { data: row } = await sb
     .from('remote_apply_sessions')
-    .select('id, status, provider, provider_session_id, captcha_seen, started_at, application_id, applications!inner(job_postings!inner(companies!inner(ats_platform)))')
+    .select('id, status, provider, provider_session_id, provider_session_sig, captcha_seen, started_at, application_id, applications!inner(job_postings!inner(companies!inner(ats_platform)))')
     .eq('id', sessionId)
     .single();
   if (!row) throw new RemoteError(404, 'Session not found.');
   if (row.status !== 'open') return { state: row.status };
+
+  // provider_session_id is user-writable: never hand an id this server did not sign to the provider with its credentials.
+  if (row.provider_session_id && !isSignedSession(row)) {
+    await sb.from('remote_apply_sessions').update({ status: 'expired', ended_at: deps.now().toISOString() }).eq('id', row.id).eq('status', 'open');
+    return { state: 'expired' };
+  }
 
   // The provider that made this session, even if REMOTE_APPLY_PROVIDER has changed since. If it is no longer
   // configured, nothing can reach the session: close the row so it does not stay open, and let the provider time out.

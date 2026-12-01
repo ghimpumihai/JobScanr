@@ -35,7 +35,8 @@ export function createSupabaseServerClient(event: RequestEvent): SupabaseClient 
       },
       setAll(cookiesToSet: Array<{ name: string; value: string; options: any }>) {
         cookiesToSet.forEach(({ name, value, options }) => {
-          event.cookies.set(name, value, { ...options, path: '/' });
+          // httpOnly: nothing in the browser reads the session (no browser Supabase client), so a future XSS cannot either.
+          event.cookies.set(name, value, { ...options, path: '/', httpOnly: true });
         });
       }
     }

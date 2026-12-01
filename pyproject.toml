@@ -13,15 +13,16 @@ dependencies = [
     "psycopg[binary,pool]==3.3.4",
     "python-dotenv==1.2.3",
     "ddgs==9.16.0",
+    "pypdf==7.1.1",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest==9.1.1",
-    "pytest-cov>=6.0.0",
-    "ruff>=0.8.0",
-    "mypy>=1.13.0",
-    "pip-audit>=2.7.3",
+    "pytest-cov==7.1.0",
+    "ruff==0.17.0",
+    "mypy==2.4.0",
+    "pip-audit==2.10.1",
 ]
 
 [tool.ruff]

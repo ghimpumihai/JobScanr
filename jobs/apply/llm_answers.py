@@ -148,6 +148,12 @@ async def _chat(
     return None, reason
 
 
+def _plain(text: str) -> str:
+    """Employer-written text (a question label, a job description) goes into fenced tags: drop angle brackets so it
+    cannot close its own tag, as the web redraft does for the user's note."""
+    return text.replace("<", "").replace(">", "")
+
+
 async def draft_open_question_answer(
     client: httpx.AsyncClient,
     question_text: str,
@@ -167,8 +173,8 @@ async def draft_open_question_answer(
             "role": "user",
             "content": USER_TEMPLATE.format(
                 cv=cv_text[:MAX_CV_CHARS],
-                job_description=job_description[:MAX_JD_CHARS],
-                question=question_text,
+                job_description=_plain(job_description[:MAX_JD_CHARS]),
+                question=_plain(question_text),
                 note="",  # a note comes only from a live redraft (redraft.ts)
             ),
         },
@@ -195,12 +201,12 @@ async def match_saved_question(
         start -= 1
         total += len(saved[start])
     shown = saved[start:]
-    numbered = "\n".join(f"{i}. {q}" for i, q in enumerate(shown, 1))
+    numbered = "\n".join(f"{i}. {_plain(q)}" for i, q in enumerate(shown, 1))
     messages = [
         {"role": "system", "content": MATCH_PROMPT},
         {
             "role": "user",
-            "content": f"<saved_questions>\n{numbered}\n</saved_questions>\n\n<new_question>\n{question}\n</new_question>",
+            "content": f"<saved_questions>\n{numbered}\n</saved_questions>\n\n<new_question>\n{_plain(question)}\n</new_question>",
         },
     ]
     # 300: low-effort reasoning plus a number; a long saved list makes the model reason a little more

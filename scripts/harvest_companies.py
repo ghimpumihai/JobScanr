@@ -13,6 +13,7 @@ import re
 import sys
 from collections import Counter
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -50,7 +51,8 @@ def extract_candidate(company_name: str, url: str) -> dict | None:
     name = clean_company_name(company_name)
     for platform, rx in SIGNATURES:
         m = rx.search(url)
-        if m:
+        # The listing's own address, not a URL that merely mentions an ATS board somewhere in its query or path.
+        if m and (urlsplit(url).hostname or "").lower() == m.group(0).split("//")[-1].split("/")[0].lower():
             if platform == "workday":
                 ident = f"{m.group(1)}|{m.group(2)}|{m.group(3)}"
             else:

@@ -7,7 +7,7 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 BASE_DIR = Path(__file__).parent
 
@@ -56,10 +56,21 @@ def load_environment(staging: bool | None = None) -> str:
 
     if is_staging:
         DB_ENV = "staging"
-        env_file = BASE_DIR / ".env.stage" if (BASE_DIR / ".env.stage").is_file() else BASE_DIR / ".env"
-        load_dotenv(env_file, override=True)
-        DATABASE_URL = (os.environ.get("DATABASE_URL") or os.environ.get("DATABASE_URL_STAGING") or "").strip()
-        DIGEST_EMAIL = (os.environ.get("DIGEST_EMAIL_TEST") or os.environ.get("DIGEST_EMAIL") or "").strip()
+        env_file = BASE_DIR / ".env.stage"
+        # .env (production) is already loaded at import. A staging run never falls back to it: without .env.stage it
+        # has only what the environment says explicitly (DATABASE_URL_STAGING), and an empty URL fails loudly.
+        staged = dotenv_values(env_file) if env_file.is_file() else {}
+        if staged:
+            load_dotenv(env_file, override=True)
+        else:
+            logging.getLogger(__name__).warning(".env.stage not found: staging will not use .env (production)")
+        DATABASE_URL = (os.environ.get("DATABASE_URL_STAGING") or staged.get("DATABASE_URL") or "").strip()
+        DIGEST_EMAIL = (os.environ.get("DIGEST_EMAIL_TEST") or staged.get("DIGEST_EMAIL") or "").strip()
+        # Production's Supabase URL and service-role key may already sit in the environment from .env: staging takes
+        # its own from .env.stage, or derives the URL from its own database, and has no service-role key otherwise.
+        SUPABASE_URL = (staged.get("SUPABASE_URL") or "").strip() or _derive_supabase_url(DATABASE_URL)
+        SUPABASE_SERVICE_ROLE_KEY = (staged.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+        return DB_ENV
     else:
         DB_ENV = "production"
         load_dotenv(BASE_DIR / ".env", override=True)

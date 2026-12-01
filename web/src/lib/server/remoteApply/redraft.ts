@@ -4,10 +4,11 @@
 // profile are never sent. The user still reviews the answer and clicks Submit (constitution 1.5).
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { extractText, getDocumentProxy } from 'unpdf';
+import { MAX_CV_SIZE } from '$lib/cvFile';
 import { fetchDescription } from '../description';
 import PROMPT from '../../../../../jobs/apply/draft_prompt.json';
 import { typeAnswer, type FillPlan } from './fill';
-import { SESSION_SECONDS } from './provider';
+import { isSignedSession, SESSION_SECONDS } from './provider';
 import { deps, firstPage, isAllowlisted, isEnabled, RemoteError } from './session';
 
 export const PER_QUESTION = 3;
@@ -50,17 +51,21 @@ async function cvText(cv: { name: string; buffer: Buffer }): Promise<string | nu
 const fillIn = (lines: string[], values: Record<string, string>) =>
   lines.join('\n').replace(/\{(\w+)\}/g, (m, key: string) => values[key] ?? m);
 
-/** The chat messages for a redraft. The note's angle brackets are dropped, so it cannot close its own tag. */
+/**
+ * The chat messages for a redraft. Angle brackets are dropped from the note, the employer's question and the job
+ * description, so none of them can close its own tag (jobs/apply/llm_answers.py does the same for the pipeline).
+ */
 export function redraftMessages(question: string, jobDescription: string, cv: string, note: string) {
-  const fenced = note.replace(/[<>]/g, '').trim();
+  const plain = (text: string) => text.replace(/[<>]/g, '');
+  const fenced = plain(note).trim();
   return [
     { role: 'system', content: fillIn(PROMPT.system, { max_words: String(MAX_WORDS) }) },
     {
       role: 'user',
       content: fillIn(PROMPT.user, {
         cv: cv.slice(0, MAX_CV_CHARS),
-        job_description: jobDescription.slice(0, MAX_JD_CHARS),
-        question,
+        job_description: plain(jobDescription.slice(0, MAX_JD_CHARS)),
+        question: plain(question),
         note: fenced ? fillIn(PROMPT.note, { note: fenced }) : ''
       })
     }
@@ -132,12 +137,12 @@ export async function redraft(
 
   const { data: row } = await sb
     .from('remote_apply_sessions')
-    .select('id, user_id, status, provider, provider_session_id, started_at, application_id, applications!inner(job_postings!inner(external_id, companies!inner(ats_platform, ats_identifier)))')
+    .select('id, user_id, status, provider, provider_session_id, provider_session_sig, started_at, application_id, applications!inner(job_postings!inner(external_id, companies!inner(ats_platform, ats_identifier)))')
     .eq('id', sessionId)
     .single();
   if (!row || row.user_id !== user.id) throw new RemoteError(404, 'Session not found.');
   const tooOld = deps.now().getTime() - new Date(row.started_at).getTime() > SESSION_SECONDS * 1000;
-  if (row.status !== 'open' || tooOld || !row.provider_session_id) throw new RemoteError(409, 'This fill session has ended.');
+  if (row.status !== 'open' || tooOld || !isSignedSession(row)) throw new RemoteError(409, 'This fill session has ended.');
 
   const { data: planRow } = await sb.from('application_fill_plans').select('plan').eq('application_id', row.application_id).maybeSingle();
   // Only the open-ended questions the pipeline drafts: never a fact, equal-opportunity or saved-answer field.
@@ -151,28 +156,45 @@ export async function redraft(
   if ((count.byQuestion.get(label) ?? 0) >= PER_QUESTION) throw new RemoteError(429, `You can redraft each answer ${PER_QUESTION} times.`);
 
   if (!user.resume_storage_path) throw new RemoteError(422, 'Upload a CV in Settings first.');
-  const { data: blob } = await sb.storage.from('resumes').download(user.resume_storage_path);
-  if (!blob) throw new RemoteError(502, 'Could not read your CV.');
-  const cv = await redraftDeps.cvText({ name: user.resume_filename ?? user.resume_storage_path, buffer: Buffer.from(await blob.arrayBuffer()) });
-  if (!cv) throw new RemoteError(422, 'JobScanr cannot read the text of your CV, so it cannot redraft this answer.');
 
-  const posting: any = (row.applications as any)?.job_postings; // nested join rows are untyped
-  const jd = await jobDescription(posting?.companies?.ats_platform ?? '', posting?.companies?.ats_identifier ?? '', String(posting?.external_id ?? ''));
-  const content = await groq(redraftMessages(label, jd, cv, note));
+  // Reserve the slot now, before any await: overlapping requests all passed the checks above, so counting after the
+  // Groq call let a burst spend far more than the caps. A request that fails before reaching Groq gives it back.
   count.total += 1;
   count.byQuestion.set(label, (count.byQuestion.get(label) ?? 0) + 1);
   counts.set(row.id, count);
+  let spent = false;
+  let content: string;
+  let connection: Awaited<ReturnType<ReturnType<typeof deps.provider>['connection']>>;
+  try {
+    // The session must still be live before Groq is paid for.
+    connection = await deps
+      .provider(row.provider)
+      .connection(row.provider_session_id)
+      .catch(() => null);
+    if (!connection) throw new RemoteError(409, 'This fill session has ended.');
+    const { data: blob } = await sb.storage.from('resumes').download(user.resume_storage_path);
+    if (!blob) throw new RemoteError(502, 'Could not read your CV.');
+    if (blob.size > MAX_CV_SIZE) throw new RemoteError(422, 'Your CV is larger than 2 MB.'); // as startSession: parse nothing bigger
+    const cv = await redraftDeps.cvText({ name: user.resume_filename ?? user.resume_storage_path, buffer: Buffer.from(await blob.arrayBuffer()) });
+    if (!cv) throw new RemoteError(422, 'JobScanr cannot read the text of your CV, so it cannot redraft this answer.');
+
+    const posting: any = (row.applications as any)?.job_postings; // nested join rows are untyped
+    const jd = await jobDescription(posting?.companies?.ats_platform ?? '', posting?.companies?.ats_identifier ?? '', String(posting?.external_id ?? ''));
+    spent = true;
+    content = await groq(redraftMessages(label, jd, cv, note));
+  } catch (e) {
+    if (!spent) {
+      count.total -= 1;
+      count.byQuestion.set(label, (count.byQuestion.get(label) ?? 1) - 1);
+    }
+    throw e;
+  }
   if (content.replace(/^["'`*.!\s]+|["'`*.!\s]+$/g, '').toUpperCase() === 'SKIP') {
     throw new RemoteError(422, 'Only you can answer this one. Type it in the form.');
   }
   const draft = truncate(content);
   if (!draft) throw new RemoteError(502, 'The drafting service did not answer. Try again.');
 
-  const connection = await deps
-    .provider(row.provider)
-    .connection(row.provider_session_id)
-    .catch(() => null);
-  if (!connection) throw new RemoteError(409, 'This fill session has ended.');
   const browser = await deps.connect(connection);
   try {
     const leftForUser = await redraftDeps.typeAnswer(await firstPage(browser), entry.name, draft);

@@ -563,7 +563,10 @@
       <span class="fills">{data.fillsLeft > 0 ? `${data.fillsLeft} of 5 fills left today` : 'No fills left today. They reset at midnight UTC.'}</span>
       <button class="btn" type="button" onclick={closeConsent}>Cancel</button>
       {#if data.fillsLeft > 0}
-        <a class="btn btn-white" href="/inbox/fill?role={consentFor.id}">I agree, start</a>
+        <form method="POST" action="?/remoteConsent" style="display: contents">
+          <input type="hidden" name="id" value={consentFor.id} />
+          <button class="btn btn-white" type="submit">I agree, start</button>
+        </form>
       {:else}
         <button class="btn btn-white" type="button" disabled>I agree, start</button>
       {/if}

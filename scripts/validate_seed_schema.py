@@ -60,8 +60,8 @@ def validate_companies(data: list) -> list[str]:
         else:
             prefix = f"Entry {idx} ({name.strip()})"
 
-        if not url or not isinstance(url, str) or not (url.startswith("http://") or url.startswith("https://")):
-            errors.append(f"{prefix}: invalid or missing 'career_url' ({url})")
+        if not url or not isinstance(url, str) or not url.startswith("https://"):
+            errors.append(f"{prefix}: invalid or missing 'career_url' (must be https): {url}")
 
         if not platform or platform not in VALID_PLATFORMS:
             errors.append(f"{prefix}: unsupported 'ats_platform' '{platform}' (valid: {sorted(VALID_PLATFORMS)})")

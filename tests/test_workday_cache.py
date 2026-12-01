@@ -202,6 +202,30 @@ def test_clean_filters_keeps_only_lists_of_strings():
     assert sn._clean_filters(raw) == {"titles": ["dev"]}
 
 
+def test_clean_filters_drops_user_regexes_and_oversized_lists():
+    # A tenant's backtracking pattern would stall the one shared matching run for every user.
+    assert sn._clean_filters({"excluded_description_patterns": ["(z|z)*#"], "titles": ["dev"]}) == {"titles": ["dev"]}
+    assert sn._clean_filters({"titles": ["x"] * 51}) == {}
+    assert sn._clean_filters({"titles": ["x" * 61]}) == {}
+    assert sn._clean_filters({"titles": ["x"] * 50, "levels": ["y" * 60]}) == {
+        "titles": ["x"] * 50,
+        "levels": ["y" * 60],
+    }
+
+
+def test_user_regex_cannot_reach_the_shared_matcher():
+    import time
+
+    from config import PROFILE
+    from jobs.match import matches_profile
+
+    job = {"title": "Junior Software Engineer", "location": "Berlin", "description": "Build things " + "z" * 40}
+    user = sn._clean_filters({"titles": ["software engineer"], "excluded_description_patterns": ["(z|z)*#"]})
+    start = time.monotonic()
+    matches_profile(job, {**PROFILE, **user})
+    assert time.monotonic() - start < 2  # the unfixed pattern needs ~2**40 steps here
+
+
 def test_challenged_detail_fetch_is_not_retried():
     from jobs.enrich import _fetch_detail
     from scrapers.base import challenge_tracker

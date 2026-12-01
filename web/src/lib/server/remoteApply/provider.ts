@@ -1,5 +1,6 @@
 // Remote browser providers for the apply spike (#129): Browserbase and Cloudflare Browser Run, chosen with
 // REMOTE_APPLY_PROVIDER. Plain provider browsers: no stealth, no proxies, no captcha solving (constitution 1.5).
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import Browserbase from '@browserbasehq/sdk';
 import { chromium } from 'playwright-core';
 
@@ -126,4 +127,39 @@ export function cloudflare(): RemoteProvider {
     },
     listRunning
   };
+}
+
+/**
+ * Users can write remote_apply_sessions.provider_session_id with their own Supabase session, and the server reaches a
+ * provider session with its own account-wide credentials. So the server only acts on an id it has signed: a user
+ * cannot sign an id they did not get from the provider. The key is REMOTE_APPLY_SESSION_SECRET, or, when that is
+ * unset, the provider credentials the server already holds (never sent to the client).
+ */
+function signingKey(): string {
+  const key =
+    process.env.REMOTE_APPLY_SESSION_SECRET ||
+    [process.env.BROWSERBASE_API_KEY, process.env.CLOUDFLARE_BROWSER_RUN_TOKEN].filter(Boolean).join('|');
+  if (!key) throw new Error('no remote apply credentials are configured');
+  return key;
+}
+
+/** Hex HMAC-SHA256 of `data` under the server's signing key. */
+export function hmacHex(data: string): string {
+  return createHmac('sha256', signingKey()).update(data).digest('hex');
+}
+
+export function signSession(rowId: number, provider: string, providerSessionId: string): string {
+  return hmacHex(`${rowId}:${provider}:${providerSessionId}`);
+}
+
+/** True only for a provider session id this server signed for this row. */
+export function isSignedSession(row: { id: number; provider: string; provider_session_id: string | null; provider_session_sig?: string | null }): boolean {
+  if (!row.provider_session_id || !row.provider_session_sig) return false;
+  try {
+    const want = Buffer.from(signSession(row.id, row.provider, row.provider_session_id), 'hex');
+    const got = Buffer.from(row.provider_session_sig, 'hex');
+    return want.length === got.length && timingSafeEqual(want, got);
+  } catch {
+    return false;
+  }
 }

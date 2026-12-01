@@ -41,7 +41,8 @@ export const actions: Actions = {
       options: { redirectTo: `${url.origin}/auth/callback?next=/inbox` }
     });
     if (error || !data.url) {
-      return fail(500, { error: `Google sign-in could not start: ${error?.message ?? 'no redirect URL'}` });
+      console.error('Google sign-in could not start:', error?.message ?? 'no redirect URL');
+      return fail(500, { error: 'Google sign-in could not start. Try again in a moment.' });
     }
     throw redirect(303, data.url);
   }

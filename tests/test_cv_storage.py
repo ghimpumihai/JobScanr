@@ -70,6 +70,8 @@ def test_storage_path_empty_validation():
         "auth-uuid-1\\..\\x.pdf",  # backslash
         "resume.pdf",  # no folder
         "auth-uuid-10/resume.pdf",  # prefix of a different id
+        "auth-uuid-1/resume.pdf?x=1",  # would become a query: a different object than the stored key
+        "auth-uuid-1/resume.pdf#frag",
     ],
 )
 def test_safe_object_path_rejects_paths_outside_owner_folder(path):

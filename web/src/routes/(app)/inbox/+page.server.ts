@@ -1,10 +1,11 @@
-import { fail } from '@sveltejs/kit';
+import { fail, redirect } from '@sveltejs/kit';
 import type { PageServerLoad, Actions } from './$types';
 import type { ApplicationRecord, ApplicationStatus, ATSPlatform } from '$lib/types';
 import { isSupabaseConfigured } from '$lib/supabase/server';
 import { safeHttpUrl } from '$lib/safeUrl';
 import { checkSession, DAILY_CAP, isAllowlisted, isEnabled, RemoteError, startSession } from '$lib/server/remoteApply/session';
 import { redraft } from '$lib/server/remoteApply/redraft';
+import { consentToken, hasConsent } from '$lib/server/remoteApply/consent';
 
 // Employers accept applications only with their own API key (#48), so every application is applied to by hand.
 // The Inbox (#141) is To Apply; roles stay there until the user decides.
@@ -238,8 +239,30 @@ export const actions: Actions = {
   },
 
   // Remote-browser apply spike (#129): fill the employer's form in a live view; the user clicks Submit.
-  remoteStart: ({ request, locals }) =>
-    remote(request, locals, (sb, id) => startSession(sb, locals.user!.id, id)),
+  // The dialog's "I agree, start" posts here and is sent on to the fill page with a signed token; remoteStart needs it,
+  // so a link from another site cannot start a fill (and send the user's details and CV) on page load.
+  remoteConsent: async ({ request, locals }) => {
+    const idRaw = (await request.formData()).get('id')?.toString() ?? '';
+    if (!/^\d{1,15}$/.test(idRaw)) return fail(400, { error: 'This change is not possible.' });
+    if (!isLiveUser(locals)) return fail(400, { error: 'Fill it for me is not available in demo mode.' });
+    let token: string;
+    try {
+      token = consentToken(locals.user!.id, Number(idRaw));
+    } catch {
+      return fail(503, { error: 'Fill it for me is not available right now.' });
+    }
+    redirect(303, `/inbox/fill?role=${idRaw}&consent=${encodeURIComponent(token)}`);
+  },
+  remoteStart: async ({ request, locals }) => {
+    const form = await request.clone().formData(); // remote() reads the body for the id
+    const consent = form.get('consent')?.toString();
+    const idRaw = form.get('id')?.toString() ?? '';
+    // Checked before the demo and id checks of remote(), which still run: both refuse with 400 as before.
+    if (/^\d{1,15}$/.test(idRaw) && isLiveUser(locals) && !hasConsent(locals.user!.id, Number(idRaw), consent)) {
+      return fail(403, { error: 'Agree to Fill it for me in the Inbox first.' });
+    }
+    return remote(request, locals, (sb, id) => startSession(sb, locals.user!.id, id));
+  },
   remotePoll: ({ request, locals }) => remote(request, locals, (sb, id) => checkSession(sb, id)),
   remoteEnd: ({ request, locals }) => remote(request, locals, (sb, id) => checkSession(sb, id, true)),
   // Redraft with a note (#142): `id` is the remote session; the note is sent to Groq once and never stored.
