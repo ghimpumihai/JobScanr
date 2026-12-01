@@ -101,7 +101,7 @@ a:hover { color: #ffffff; }
 /* ---------- inbox: list + detail ---------- */
 .list { flex: 0 0 400px; width: 400px; box-sizing: border-box; min-width: 0; border-right: 1px solid #1d2026; display: flex; flex-direction: column; }
 .detail { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; position: relative; }
-.list, .detail, .smain, .fillpane { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #2a2e37 transparent; }
+.list, .detail, .smain, .fillpane { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-gutter: stable; scrollbar-color: #2a2e37 transparent; }
 .list-head { padding: 26px 20px 14px; border-bottom: 1px solid #1d2026; display: flex; flex-direction: column; gap: 14px; }
 .subline { margin: 4px 0 0; font-size: 14px; line-height: 1.5; color: #9aa3b2; }
 .group { margin: 0; padding: 18px 20px 8px; font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: #9aa3b2; border-bottom: 1px solid #1d2026; }
@@ -138,6 +138,16 @@ a:hover { color: #ffffff; }
 .close-x { position: sticky; top: 18px; align-self: flex-end; margin: 18px 18px -58px 0; flex: none; z-index: 2; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 10px; border: 1px solid transparent; background: none; color: #9aa3b2; cursor: pointer; }
 .close-x:hover { background: #15171c; border-color: #1d2026; color: #ffffff; }
 .detail-inner { flex: 1 0 auto; padding: 28px 40px 0; max-width: 760px; box-sizing: border-box; display: flex; flex-direction: column; gap: 26px; }
+.apply-col { display: flex; flex-direction: column; gap: 26px; }
+/* Wide panes: description left, apply steps right, instead of a 760px column with a blank strip beside it. */
+@media (min-width: 1680px) {
+  .list { flex-basis: 460px; width: 460px; } /* room for Inbox / Applied / Not interested / Closed on one line */
+  .detail-inner { max-width: 1160px; display: grid; grid-template-columns: minmax(0, 1fr) 340px; column-gap: 56px; align-items: start; align-content: start; }
+  .detail-inner > :not(.about):not(.apply-col) { grid-column: 1 / -1; }
+  .detail-inner > .about { grid-column: 1; }
+  .detail-inner > .apply-col { grid-column: 2; position: sticky; top: 0; }
+  .apply-col .details { grid-template-columns: minmax(0, 1fr); }
+}
 .role-company { font-size: 15px; font-weight: 700; color: #c9cfda; }
 .role-title { margin: 0; font-size: 36px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.08; }
 .role-pay { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
@@ -272,6 +282,7 @@ a:hover { color: #ffffff; }
 .switch:focus-visible { outline: 2px solid #ffffff; outline-offset: 3px; }
 .save { min-width: 136px; }
 .save.sm { min-width: 112px; }
+.answer-row .save { min-width: 0; } /* a short Save beside Clear; it may grow a little while it says Saving… */
 .save.is-saving { pointer-events: none; opacity: .85; }
 .save.is-saved, .save.is-saved:hover { background: #3ddc97; border-color: #3ddc97; color: #0c0d10; animation: savedPop .32s var(--ease, ease); }
 .tick path { stroke-dasharray: 24; stroke-dashoffset: 24; animation: draw .34s .05s ease-out forwards; }

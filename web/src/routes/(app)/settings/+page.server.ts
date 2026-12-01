@@ -472,6 +472,6 @@ export const actions: Actions = {
     const { data: rows, error: writeError } = await locals.supabase.from('user_answers').delete().eq('id', id).select('id');
     if (writeError) return writeFailure(writeError, 'Could not delete the question. Please try again.');
     if (!rows?.length) return fail(404, { error: 'That question no longer exists.' });
-    return { success: true, message: 'Cleared. It comes back if a form asks it again.' };
+    return { success: true, message: 'Question deleted. It comes back if a form asks it again.' };
   }
 };
