@@ -74,7 +74,8 @@
   // ---------- saving: Saving… → Saved, the button keeps its size ----------
   let saving = $state<string | null>(null);
   let saved = $state<string | null>(null);
-  let msg = $state<{ text: string; error: boolean } | null>(null);
+  let msg = $state<{ text: string; error: boolean; key: string } | null>(null);
+  const answerKey = /^[ad]\d+$/; // a<id> saves, d<id> clears: their errors show under that answer, not at the page end
   let savedTimer: ReturnType<typeof setTimeout>;
 
   async function post(action: string, body: FormData) {
@@ -93,10 +94,10 @@
         const result = await post(action, body);
         if (result.type !== 'success') {
           const error = result.type === 'failure' ? String(result.data?.error ?? '') : '';
-          msg = { text: error || 'The request failed. Check your connection and try again.', error: true };
+          msg = { text: error || 'The request failed. Check your connection and try again.', error: true, key };
           return;
         }
-        msg = { text: String(result.data?.message ?? 'Saved.'), error: false };
+        msg = { text: String(result.data?.message ?? 'Saved.'), error: false, key };
       }
       dirty = false;
       saved = key;
@@ -104,7 +105,7 @@
       savedTimer = setTimeout(() => (saved = null), 2000);
       await invalidateAll();
     } catch {
-      msg = { text: 'The request failed. Check your connection and try again.', error: true };
+      msg = { text: 'The request failed. Check your connection and try again.', error: true, key };
     } finally {
       saving = null;
     }
@@ -381,8 +382,11 @@
                   {#if !a.answer?.trim()}<span style="margin-left: 8px; font-size: 13px; color: #f5b84a">Needs an answer</span>{/if}
                 </label>
                 <textarea id="q{a.id}" name="answer" class="input" rows="2" maxlength="1000" style="min-height: 72px">{a.answer ?? ''}</textarea>
-                <div style="display: flex; justify-content: flex-end; gap: 8px">
-                  <button class="btn sm" type="button" onclick={() => saveFields(`d${a.id}`, 'deleteAnswer', { id: String(a.id) })}>Clear</button>
+                {#if msg?.error && (msg.key === `a${a.id}` || msg.key === `d${a.id}`)}
+                  <p class="formmsg" role="alert">{msg.text}</p>
+                {/if}
+                <div class="answer-row" style="display: flex; justify-content: flex-end; gap: 8px">
+                  <button class="btn sm" type="button" onclick={() => saveFields(`d${a.id}`, 'deleteAnswer', { id: String(a.id) })}>Delete question</button>
                   {@render saveButton(`a${a.id}`, 'Save', true)}
                 </div>
               </form>
@@ -420,7 +424,7 @@
         {/if}
       </div>
     {/key}
-    {#if msg}
+    {#if msg && !(msg.error && answerKey.test(msg.key))}
       <p class={msg.error ? 'formmsg' : 'sr-only'} role={msg.error ? 'alert' : 'status'} style="margin-top: 12px">{msg.text}</p>
     {/if}
   </div>
