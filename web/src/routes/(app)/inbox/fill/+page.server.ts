@@ -9,9 +9,10 @@ export const load: PageServerLoad = async ({ locals, url }) => {
   const idRaw = url.searchParams.get('role') ?? '';
   if (!/^\d{1,15}$/.test(idRaw)) redirect(303, '/inbox');
   const id = Number(idRaw);
+  const consent = url.searchParams.get('consent') ?? '';
   const live = locals.user && locals.supabase && isSupabaseConfigured() && locals.user.id !== 'demo-user-id';
   if (!live) {
-    return { role: { id, title: 'Demo role', company_name: 'Demo company', location: '', ats_platform: 'greenhouse', url: '#' }, demo: true };
+    return { role: { id, title: 'Demo role', company_name: 'Demo company', location: '', ats_platform: 'greenhouse', url: '#' }, demo: true, consent };
   }
   const { data } = await locals.supabase
     .from('applications')
@@ -29,6 +30,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
       ats_platform: posting.companies?.ats_platform ?? '',
       url: safeHttpUrl(posting.url)
     },
-    demo: false
+    demo: false,
+    consent
   };
 };

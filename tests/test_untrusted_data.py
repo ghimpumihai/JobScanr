@@ -92,3 +92,13 @@ def test_user_regex_bad_types_oversized_and_overcount_are_ignored():
 
 def test_missing_profile_keys_do_not_raise():
     assert matches_profile(JOB, {"levels": ["junior"]}) is False  # no titles/locations -> no match, no KeyError
+
+
+def test_harvest_takes_the_board_only_from_the_listings_own_address():
+    from scripts.harvest_companies import extract_candidate
+
+    own = extract_candidate("Acme", "https://boards.greenhouse.io/acme/jobs/1")
+    assert own and own["ats_identifier"] == "acme"
+    # A URL that merely mentions another company's board must not propose that board.
+    assert extract_candidate("Acme", "https://evil.example/?u=boards.greenhouse.io/attacker") is None
+    assert extract_candidate("Acme", "https://boards.greenhouse.io.evil.example/attacker") is None

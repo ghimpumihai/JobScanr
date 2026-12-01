@@ -67,3 +67,17 @@ def test_fetch_company_refuses_invalid_identifier_without_requesting():
     company = {"id": 1, "name": "X", "ats_platform": "workday", "ats_identifier": "x@evil.example#|wd5|s"}
     with pytest.raises(ValueError, match="invalid ats_identifier"):
         asyncio.run(fetch_company(Boom(), company))
+
+
+@pytest.mark.parametrize(
+    "ident",
+    [
+        "https://10.0.0.1",  # private address literal
+        "https://127.0.0.1:8443/a",
+        "https://169.254.169.254/latest",  # cloud metadata
+        "https://localhost/x",
+        "https://jobs.internal",
+    ],
+)
+def test_teamtailor_url_must_be_a_public_https_host(ident):
+    assert identifier_error("teamtailor", ident)

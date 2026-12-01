@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from ats_identifiers import identifier_error
 from scripts.ai_fixer import (
     is_plausible_candidate,
     is_vendor_self_board,
@@ -76,6 +77,11 @@ async def verify_ats(client: httpx.AsyncClient, platform: str, ident: str) -> tu
     check = CHECKS.get(platform)
     if not check:
         return False, f"unsupported platform {platform}"
+    problem = identifier_error(
+        platform, ident
+    )  # search results and LLM output are untrusted: never put them in a URL unchecked
+    if problem:
+        return False, f"invalid identifier {ident!r}: {problem}"
     try:
         return await check(client, ident)
     except Exception as exc:
@@ -293,6 +299,10 @@ def apply_fixes_to_companies(companies: list[dict], recoveries: list[dict]) -> t
         new_ident = r.get("new_ident")
         if not new_plat or not new_ident:
             continue
+        if new_plat not in CHECKS or identifier_error(new_plat, new_ident):
+            r["status"] = "unrecoverable"
+            r["reason"] = f"rejected malformed identifier {new_ident!r}"
+            continue
 
         comp = by_ident.get((r["old_platform"], r["old_ident"])) or by_name.get(r["company_name"].lower())
         if not comp:
@@ -348,6 +358,13 @@ def remove_companies_from_seed(companies: list[dict], to_remove: list[dict]) -> 
     return filtered, removed_count
 
 
+def _md(value: object) -> str:
+    """Text from search results and an LLM goes into a table in a commit message, PR body and issue: keep it in its
+    cell (no pipes or newlines) and keep an @name from notifying anyone."""
+    text = " ".join(str(value).split()).replace("|", "\\|")
+    return re.sub(r"@(?=\w)", "@\u200b", text)
+
+
 def generate_report_markdown(recoveries: list[dict], failures_count: int) -> str:
     recovered_det = [r for r in recoveries if r["status"] == "recovered"]
     recovered_ai = [r for r in recoveries if r["status"] == "recovered_by_ai"]
@@ -378,7 +395,7 @@ def generate_report_markdown(recoveries: list[dict], failures_count: int) -> str
             new_str = f"{r['new_platform']}/{r['new_ident']}"
             detail = r.get("verification_detail") or "OK"
             reason = r.get("reason") or ""
-            lines.append(f"| {r['company_name']} | `{old_str}` | `{new_str}` | {detail} | {reason} |")
+            lines.append(f"| {_md(r['company_name'])} | `{old_str}` | `{new_str}` | {_md(detail)} | {_md(reason)} |")
         lines.append("")
 
     if recovered_ai:
@@ -390,7 +407,7 @@ def generate_report_markdown(recoveries: list[dict], failures_count: int) -> str
             new_str = f"{r['new_platform']}/{r['new_ident']}"
             detail = r.get("verification_detail") or "OK"
             reason = r.get("reason") or ""
-            lines.append(f"| {r['company_name']} | `{old_str}` | `{new_str}` | {detail} | {reason} |")
+            lines.append(f"| {_md(r['company_name'])} | `{old_str}` | `{new_str}` | {_md(detail)} | {_md(reason)} |")
         lines.append("")
 
     if removed:
@@ -400,7 +417,7 @@ def generate_report_markdown(recoveries: list[dict], failures_count: int) -> str
         for r in removed:
             old_str = f"{r['old_platform']}/{r['old_ident']}"
             reason = r.get("reason") or "No live board on supported ATS platforms"
-            lines.append(f"| {r['company_name']} | `{old_str}` | {reason} |")
+            lines.append(f"| {_md(r['company_name'])} | `{old_str}` | {_md(reason)} |")
         lines.append("")
 
     if unrecoverable:
@@ -410,7 +427,7 @@ def generate_report_markdown(recoveries: list[dict], failures_count: int) -> str
         for r in unrecoverable:
             cur_str = f"{r['old_platform']}/{r['old_ident']}"
             reason = r.get("reason") or "unresolved"
-            lines.append(f"| {r['company_name']} | `{cur_str}` | {reason} |")
+            lines.append(f"| {_md(r['company_name'])} | `{cur_str}` | {_md(reason)} |")
         lines.append("")
 
     return "\n".join(lines)
@@ -445,7 +462,7 @@ def generate_manual_review_markdown(recoveries: list[dict]) -> str:
         link = r.get("career_url") or (construct_career_url(plat, ident) if plat and ident else "")
         link_str = link if link else "N/A"
         reason = r.get("reason") or "unresolved"
-        lines.append(f"| {r['company_name']} | `{cur_str}` | {link_str} | {reason} |")
+        lines.append(f"| {_md(r['company_name'])} | `{cur_str}` | {_md(link_str)} | {_md(reason)} |")
     lines.append("")
     return "\n".join(lines)
 

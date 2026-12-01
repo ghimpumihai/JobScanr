@@ -322,3 +322,72 @@ async def test_triage_company_with_ai_unrecoverable_does_not_prune():
             # Must NOT be marked for removal - must be marked as unresolved/unrecoverable for human review
             assert res["status"] == "unresolved"
             assert res["status"] != "remove"
+
+
+@pytest.mark.anyio
+async def test_verify_ats_sends_no_request_for_a_host_changing_identifier():
+    from scripts.ai_fixer import verify_ats as ai_verify
+    from scripts.scan_and_fix_links import verify_ats as scan_verify
+
+    for verify in (ai_verify, scan_verify):
+        client = AsyncMock()
+        ok, detail = await verify(client, "workday", "globex.io#|wd5|jobs")
+        assert ok is False and "invalid identifier" in detail
+        client.post.assert_not_called()
+        client.get.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_triage_ignores_llm_career_url_and_malformed_identifier():
+    client = AsyncMock()
+    company = {"company_name": "Globex", "ats_platform": "lever", "ats_identifier": "globex"}
+    hostile = {
+        "supported_ats_found": True,
+        "platform": "workday",
+        "identifier": "globex.io#|wd5|jobs",
+        "career_url": "https://attacker.invalid/globex",
+    }
+    with patch("scripts.ai_fixer.search_duckduckgo", return_value=[]):
+        with patch("scripts.ai_fixer.analyze_with_groq", new=AsyncMock(return_value=hostile)):
+            res = await triage_company_with_ai(client, company)
+    assert res["status"] != "recovered_by_ai"
+    client.post.assert_not_called()
+
+    good = {
+        "supported_ats_found": True,
+        "platform": "lever",
+        "identifier": "globex-inc",
+        "career_url": "https://x.invalid",
+    }
+    with patch("scripts.ai_fixer.search_duckduckgo", return_value=[]):
+        with patch("scripts.ai_fixer.analyze_with_groq", new=AsyncMock(return_value=good)):
+            with patch("scripts.ai_fixer.verify_ats", new=AsyncMock(return_value=(True, "5 jobs"))):
+                res = await triage_company_with_ai(client, company)
+    assert res["status"] == "recovered_by_ai"
+    assert (
+        res["new_career_url"] == "https://jobs.lever.co/globex-inc"
+    )  # built from the checked identifier, not the LLM's URL
+
+
+def test_apply_fixes_rejects_malformed_identifiers():
+    from scripts.scan_and_fix_links import apply_fixes_to_companies
+
+    companies = [
+        {
+            "company_name": "Globex",
+            "ats_platform": "lever",
+            "ats_identifier": "globex",
+            "career_url": "https://jobs.lever.co/globex",
+        }
+    ]
+    bad = {
+        "status": "recovered_by_ai",
+        "company_name": "Globex",
+        "old_platform": "lever",
+        "old_ident": "globex",
+        "new_platform": "workday",
+        "new_ident": "globex.io#|wd5|jobs",
+        "new_career_url": "https://attacker.invalid/globex",
+    }
+    updated, fixed = apply_fixes_to_companies(companies, [bad])
+    assert fixed == 0 and updated[0]["ats_identifier"] == "globex" and bad["status"] == "unrecoverable"

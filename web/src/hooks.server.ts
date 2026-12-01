@@ -26,17 +26,6 @@ export const handle: Handle = async ({ event, resolve }) => {
     throw redirect(303, event.url.pathname);
   }
 
-  if (event.url.searchParams.get('logout') === 'true') {
-    event.cookies.delete('jobscanr_demo_session', { path: '/' });
-    event.cookies.set('jobscanr_logged_out', 'true', {
-      path: '/',
-      httpOnly: true,
-      sameSite: 'lax',
-      maxAge: 60 * 60 * 24 * 7
-    });
-    throw redirect(303, event.url.pathname);
-  }
-
   // Check if user is in demo mode or explicitly logged out
   const isDemoSession =
     event.cookies.get('jobscanr_demo_session') === 'true' || event.url.searchParams.get('demo') === 'true';
@@ -59,15 +48,31 @@ export const handle: Handle = async ({ event, resolve }) => {
     } as any;
   }
 
+  // Security headers on every response. frame-ancestors/X-Frame-Options: nobody may frame the app (it frames the
+  // provider's live view, never the other way round). HSTS only over https, so local http dev is unaffected.
+  event.setHeaders({
+    'content-security-policy': "frame-ancestors 'none'",
+    'x-frame-options': 'DENY',
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'strict-origin-when-cross-origin',
+    ...(event.url.protocol === 'https:' ? { 'strict-transport-security': 'max-age=15552000; includeSubDomains' } : {})
+  });
+
   const pathname = event.url.pathname;
+  // SvelteKit routes on the decoded path, so the gate must too (/%69nbox is /inbox).
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    decoded = pathname; // malformed escapes match no route either
+  }
   // Today (/matches) and Applications merged into one Inbox (#141); old links and bookmarks still work.
-  if (pathname === '/matches' || pathname === '/applications') {
+  if (decoded === '/matches' || decoded === '/applications') {
     throw redirect(301, '/inbox');
   }
   const isProtected =
-    pathname.startsWith('/inbox') ||
-    pathname.startsWith('/settings') ||
-    pathname.startsWith('/profile');
+    [pathname, decoded].some((p) => p.startsWith('/inbox') || p.startsWith('/settings') || p.startsWith('/profile')) ||
+    Boolean(event.route.id?.startsWith('/(app)'));
 
   if (isProtected && !event.locals.user && !mockAuth) {
     throw redirect(303, '/login');

@@ -9,7 +9,8 @@ export interface Description {
 }
 
 const TIMEOUT_MS = 8000;
-const SEGMENT = /^[A-Za-z0-9._~-]+$/;
+// Not '.' or '..': URL normalisation would turn those into a different path on the same host.
+const SEGMENT = /^(?!\.+$)[A-Za-z0-9._~-]+$/;
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };
 function decode(text: string): string {
