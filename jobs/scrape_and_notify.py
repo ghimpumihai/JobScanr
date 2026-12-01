@@ -54,12 +54,16 @@ def _tag(jobs: list[JobPosting], company: Company | dict) -> list[JobPosting]:
     return jobs
 
 
-async def fetch_company(
-    http, company: Company | dict, state: dict | None = None, countries: set[str] | None = None
-) -> list[JobPosting]:
+def _require_valid_identifier(company: Company | dict) -> None:
     problem = identifier_error(company["ats_platform"], company["ats_identifier"])
     if problem:  # never interpolate an unchecked identifier into a request URL
         raise ValueError(f"invalid ats_identifier {company['ats_identifier']!r}: {problem}")
+
+
+async def fetch_company(
+    http, company: Company | dict, state: dict | None = None, countries: set[str] | None = None
+) -> list[JobPosting]:
+    _require_valid_identifier(company)
     client = get_client(company["ats_platform"], http)
     if isinstance(client, WorkdayClient):
         jobs = await client.get_jobs(company["ats_identifier"], state=state, countries=countries)
@@ -112,6 +116,7 @@ async def scrape_all(
                     state = workday_states.setdefault(c["id"], {})
                     if state.get("queries") and not is_hot(state) and not full_scan_due(state):
                         # A5: a cold board is scanned only on its staggered weekly full scan
+                        _require_valid_identifier(c)  # the cached jobs are enriched with detail requests later
                         return _tag(WorkdayClient.cached_jobs(c["ats_identifier"], state), c)
                     return await fetch_company(http, c, state, countries)
                 return await asyncio.wait_for(fetch_company(http, c), timeout=PER_COMPANY_TIMEOUT)
@@ -159,7 +164,11 @@ async def scrape_all(
                     }
                 )
             state = (workday_states or {}).get(company.get("id")) or {}
-            if company.get("ats_platform") == "workday" and _cache_fresh(state):
+            if (
+                company.get("ats_platform") == "workday"
+                and _cache_fresh(state)
+                and not identifier_error("workday", company.get("ats_identifier"))
+            ):
                 all_jobs.extend(_tag(WorkdayClient.cached_jobs(company["ats_identifier"], state), company))
             continue
         if isinstance(result, Exception):
@@ -454,14 +463,28 @@ def _facet_countries(active_users: list[dict], profile: dict) -> set[str] | None
     return out or None
 
 
-def _clean_filters(filters: object) -> dict:
-    """profile_filters is user-writable JSON: keep only lists of strings, so one bad row can't crash everyone's run.
+# profile_filters is user-writable JSON (PostgREST accepts any shape), so the settings form's bounds are advisory.
+MAX_FILTER_ITEMS, MAX_FILTER_ITEM_LEN = 50, 60  # same limits as web/src/routes/(app)/settings/+page.server.ts
+# Regexes come from profile.json only: a tenant's pattern can backtrack forever and stall the shared run.
+OPERATOR_ONLY_FILTERS = {"excluded_description_patterns"}
 
-    Every profile key is such a list; anything else is dropped and falls back to the default profile.
+
+def _clean_filters(filters: object) -> dict:
+    """profile_filters is user-writable JSON: keep only short lists of short strings, so one bad row can't crash
+    or stall everyone's run.
+
+    Every other key (wrong type, oversized, or an operator-only regex list) is dropped and falls back to the default profile.
     """
     if not isinstance(filters, dict):
         return {}
-    return {k: v for k, v in filters.items() if isinstance(v, list) and all(isinstance(x, str) for x in v)}
+    return {
+        k: v
+        for k, v in filters.items()
+        if k not in OPERATOR_ONLY_FILTERS
+        and isinstance(v, list)
+        and len(v) <= MAX_FILTER_ITEMS
+        and all(isinstance(x, str) and len(x) <= MAX_FILTER_ITEM_LEN for x in v)
+    }
 
 
 def _save_workday(args, jobs: list[dict], states: dict[int, dict], backoff: dict[str, dict], now: datetime) -> None:

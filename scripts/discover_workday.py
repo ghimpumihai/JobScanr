@@ -24,7 +24,8 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from config import DB_ENV
+import config
+from ats_identifiers import identifier_error
 from jobs.match import matches_profile
 
 UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"}
@@ -207,7 +208,11 @@ async def main() -> int:
         "--all-roles", action="store_true", help="qualify if any software role exists, not strictly early-career"
     )
     parser.add_argument("--dry-run", action="store_true", help="probe and print without writing to disk or database")
+    parser.add_argument(
+        "--staging", action="store_true", help="sync to the staging database (.env.stage), not production"
+    )
     args = parser.parse_args()
+    config.load_environment(staging=args.staging)
 
     candidates = args.candidates if args.candidates else DEFAULT_CANDIDATES
     existing_companies = json.loads(SEED_FILE.read_text(encoding="utf-8")) if SEED_FILE.is_file() else []
@@ -228,7 +233,9 @@ async def main() -> int:
                 early_career_only=not args.all_roles,
             )
 
-    async with httpx.AsyncClient(headers=UA, timeout=TIMEOUT, follow_redirects=True) as client:
+    async with httpx.AsyncClient(
+        headers=UA, timeout=TIMEOUT, follow_redirects=False
+    ) as client:  # a tenant's robots.txt is fetched at its own address only
         results = await asyncio.gather(*(bounded(client, t) for t in candidates))
 
     qualified = [r for r in results if r]
@@ -243,7 +250,10 @@ async def main() -> int:
         print(f"  {status_tag} {name:<22} -> {ident} ({len(matched_jobs)} early-career matches)")
         for m in matched_jobs[:2]:
             print(f"         - {m['title']} ({m['location']})")
-        if is_new:
+        problem = identifier_error("workday", ident)  # the site name comes from the tenant's robots.txt
+        if is_new and problem:
+            print(f"         ! skipped, not a valid identifier: {problem}")
+        elif is_new:
             new_companies.append(comp)
 
     print(f"\nTotal new companies to add: {len(new_companies)}")
@@ -258,7 +268,7 @@ async def main() -> int:
             from db import queries
 
             written = queries.upsert_companies(new_companies)
-            print(f"Synchronized {written} new companies to database ({DB_ENV}).")
+            print(f"Synchronized {written} new companies to database ({config.DB_ENV}).")
         except Exception as exc:
             print(f"Database sync note: {exc}")
 

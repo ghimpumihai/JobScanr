@@ -701,3 +701,24 @@ async def test_check_ashby_missing_board_returns_immediately_without_retries():
     assert ok is False
     assert detail == "board not found"
     assert client.post.call_count == 1
+
+
+def test_report_text_from_search_results_stays_in_its_cell_and_notifies_nobody():
+    from scripts.scan_and_fix_links import generate_report_markdown
+
+    hostile = {
+        "status": "recovered_by_ai",
+        "company_name": "Acme | @octocat",
+        "old_platform": "lever",
+        "old_ident": "acme",
+        "new_platform": "ashby",
+        "new_ident": "acme",
+        "reason": "see\n@everyone | [click](https://evil.example)",
+        "verification_detail": "3 jobs",
+    }
+    md = generate_report_markdown([hostile], 1)
+    row = next(line for line in md.splitlines() if "octocat" in line)
+    assert (
+        "\n" not in row and row.count("|") == 6 + 2
+    )  # five cells have six pipes; the two pipes in the text are escaped
+    assert "@​octocat" in md and "@​everyone" in md and "@octocat" not in md

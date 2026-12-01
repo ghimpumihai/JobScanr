@@ -81,7 +81,10 @@ def test_settings_seniority_labels_match_server_mapping():
 
 def test_auth_callback_rejects_offsite_next():
     callback = (WEB_ROOT / "src" / "routes" / "(auth)" / "auth" / "callback" / "+server.ts").read_text(encoding="utf-8")
-    assert "startsWith('/')" in callback and "startsWith('//')" in callback
+    # The rule lives in $lib/safeUrl.ts (sameSitePath) and is tested with real inputs in web/tests/web-hardening.test.mjs.
+    assert "sameSitePath(" in callback
+    helper = (WEB_ROOT / "src" / "lib" / "safeUrl.ts").read_text(encoding="utf-8")
+    assert "startsWith('/')" in helper and "target.origin === origin" in helper
 
 
 def test_real_users_never_get_mock_data_fallbacks():
