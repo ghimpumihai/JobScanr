@@ -65,7 +65,7 @@
     if (dirty && !confirm(LEAVE)) return;
     dirty = false;
     msg = null;
-    goto(`/settings?section=${id}`, { noScroll: true, keepFocus: true, replaceState: true });
+    goto(`/settings?section=${id}`, { reset: false, replace: true });
   }
   beforeNavigate((nav) => {
     if (dirty && nav.to?.url.pathname !== '/settings' && !confirm(LEAVE)) nav.cancel();

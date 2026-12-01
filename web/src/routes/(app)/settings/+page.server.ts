@@ -368,7 +368,9 @@ export const actions: Actions = {
       return fail(500, { error: 'Could not create a download link. Please try again.' });
     }
     // Not the client's `download` option: it encodes the filename twice ("ș.pdf" becomes "%C8%99.pdf").
-    redirect(303, `${link.signedUrl}&download=${encodeURIComponent(data.resume_filename ?? '')}`);
+    redirect(303, `${link.signedUrl}&download=${encodeURIComponent(data.resume_filename ?? '')}`, {
+      external: [new URL(link.signedUrl).origin]
+    });
   },
 
   saveAutoApply: async ({ request, locals }) => {

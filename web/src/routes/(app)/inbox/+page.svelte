@@ -41,6 +41,13 @@
   let query = $state('');
   let platforms = $state<string[]>([]);
   let msOpen = $state(false);
+  let msTrigger: HTMLButtonElement | undefined;
+  const onMsKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && msOpen) {
+      msOpen = false;
+      msTrigger?.focus();
+    }
+  };
   let opened = $state<Set<number>>(new Set()); // opened in this visit, before the next load
   const unread = (r: ApplicationRecord) => r.status === 'manual_apply' && !r.opened_at && !opened.has(r.id);
 
@@ -105,10 +112,10 @@
   }
 
   function pick(r: ApplicationRecord) {
-    goto(href({ role: r.id }), { noScroll: true, keepFocus: true });
+    goto(href({ role: r.id }), { reset: false });
   }
   function deselect() {
-    goto(href({ role: null }), { noScroll: true, keepFocus: true });
+    goto(href({ role: null }), { reset: false });
   }
 
   // Opening a role clears its unread dot (stored, so it stays cleared on the next visit).
@@ -204,7 +211,7 @@
         const d = result.data as { message: string; undo: Toast['undo'] };
         showToast({ text: data.demo ? d.message : `${r.company_name} · ${r.title} ${d.message}`, undo: d.undo });
         // The next role opens on desktop; on phone the list comes back.
-        await goto(href({ role: next && !isPhone() ? next.id : null }), { noScroll: true, keepFocus: true, invalidateAll: true });
+        await goto(href({ role: next && !isPhone() ? next.id : null }), { reset: false, refreshAll: true });
       } else {
         const error = result.type === 'failure' ? String(result.data?.error ?? '') : '';
         showToast({ text: error || 'Could not change this role. Please try again.', error: true });
@@ -224,7 +231,7 @@
     toast = null;
     const result = await post('setStatus', { id: String(u.id), from: u.from, to: u.to }).catch(() => null);
     if (result?.type === 'success') {
-      await goto(href({ tab: 'inbox', role: isPhone() ? null : u.id }), { noScroll: true, invalidateAll: true });
+      await goto(href({ tab: 'inbox', role: isPhone() ? null : u.id }), { reset: false, refreshAll: true });
     } else {
       showToast({ text: 'Could not undo. Find the role in its tab and move it back.', error: true });
     }
@@ -262,6 +269,7 @@
 </script>
 
 <svelte:head><title>{tabLabel} · JobScanr</title></svelte:head>
+<svelte:window onkeydown={onMsKey} />
 
 <section class="list" aria-labelledby="inboxTitle">
   <header class="list-head">
@@ -292,11 +300,12 @@
         <input class="input" type="search" bind:value={query} {@attach (n) => { if (n.value) query = n.value; }} aria-label="Search your roles by company, job title or city" placeholder="Company, job title or city" />
       </label>
       <div class="ms">
-        <button class="input picker" type="button" aria-haspopup="true" aria-expanded={msOpen} aria-label="Filter by job board platform: {msLabel}" onclick={() => (msOpen = !msOpen)}>
+        <button bind:this={msTrigger} class="input picker" type="button" aria-haspopup="true" aria-expanded={msOpen} aria-label="Filter by job board platform: {msLabel}" onclick={() => (msOpen = !msOpen)}>
           <span class="one" style="display: block">{msLabel}</span>
         </button>
         {#if msOpen}
-          <button class="ms-scrim" type="button" aria-label="Close platform filter" onclick={() => (msOpen = false)}></button>
+          <!-- Pointer-only: keyboard users close with Escape or Done, so the scrim must not be the first tab stop. -->
+          <button class="ms-scrim" type="button" tabindex="-1" aria-hidden="true" onclick={() => (msOpen = false)}></button>
           <div class="ms-pop" role="group" aria-label="Platforms">
             {#each platformCounts as p (p.id)}
               <label class="ms-opt">
@@ -461,12 +470,13 @@
               <dl class="details">
                 {#each fields as [label, value] (label)}
                   <div>
-                    <div style="min-width: 0"><dt>{label}</dt><dd>{value}</dd></div>
+                    <dt>{label}</dt>
+                    <dd><span>{value}</span>
                     <button type="button" class="copy" class:is-done={copied === label} onclick={() => copy(label, value)} aria-label="Copy {label}">
                       {#if copied === label}
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>Copied
                       {:else}Copy{/if}
-                    </button>
+                    </button></dd>
                   </div>
                 {/each}
               </dl>
