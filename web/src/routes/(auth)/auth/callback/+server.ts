@@ -1,5 +1,6 @@
 import { redirect } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { flagCookie } from '$lib/cookies';
 import { sameSitePath } from '$lib/safeUrl';
 
 export const GET: RequestHandler = async ({ url, locals, cookies }) => {
@@ -11,7 +12,7 @@ export const GET: RequestHandler = async ({ url, locals, cookies }) => {
     try {
       const { error } = await locals.supabase.auth.exchangeCodeForSession(code);
       if (!error) {
-        cookies.delete('jobscanr_logged_out', { path: '/' });
+        cookies.delete('jobscanr_logged_out', flagCookie(url));
         throw redirect(303, next);
       }
     } catch (e: any) {

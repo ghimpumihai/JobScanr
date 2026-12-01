@@ -1,5 +1,7 @@
 import { createSupabaseServerClient, isSupabaseConfigured } from '$lib/supabase/server';
-import { redirect, type Handle } from '@sveltejs/kit';
+import { flagCookie, sessionCookie } from '$lib/cookies';
+import { redirect } from '@sveltejs/kit';
+import type { Handle } from '@sveltejs/kit/hooks';
 
 export const handle: Handle = async ({ event, resolve }) => {
   event.locals.supabase = createSupabaseServerClient(event);
@@ -16,13 +18,8 @@ export const handle: Handle = async ({ event, resolve }) => {
 
   // Support query param transitions with clean URL redirect (e.g. /inbox?demo=true -> /inbox)
   if (event.url.searchParams.get('demo') === 'true') {
-    event.cookies.delete('jobscanr_logged_out', { path: '/' });
-    event.cookies.set('jobscanr_demo_session', 'true', {
-      path: '/',
-      httpOnly: true,
-      sameSite: 'lax',
-      maxAge: 60 * 60 * 24 * 7
-    });
+    event.cookies.delete('jobscanr_logged_out', flagCookie(event.url));
+    event.cookies.set('jobscanr_demo_session', 'true', sessionCookie(event.url));
     throw redirect(303, event.url.pathname);
   }
 

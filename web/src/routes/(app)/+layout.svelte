@@ -50,7 +50,7 @@
       </a>
       <a class="nav-link" class:is-current={!onInbox} href="/settings" aria-current={!onInbox ? 'page' : undefined}>Settings</a>
     </div>
-    <button class="acct-mini" type="button" aria-label="Account: {label}" aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>{initials}</button>
+    <button class="acct-mini" type="button" aria-label="{initials}, account menu: {label}" aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>{initials}</button>
     <div class="nav-foot">
       <div class="scan"><b>Scanned {data.scan.last}, 06:00 UTC</b><span>Next scan {data.scan.next}, 06:00 UTC</span></div>
       {#if menuOpen}

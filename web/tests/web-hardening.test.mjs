@@ -65,3 +65,12 @@ test('hook: the old GET /?logout=true no longer exists, and responses carry secu
   await handle({ event: secure, resolve });
   assert.match(secure._headers['strict-transport-security'], /max-age=\d+/);
 });
+
+test('cookies: Secure follows the real protocol, so http://127.0.0.1 keeps the demo cookie and https stays Secure', async () => {
+  const { sessionCookie, flagCookie } = await vite.ssrLoadModule('/src/lib/cookies.ts');
+  for (const [u, secure] of [['http://127.0.0.1:5173/login', false], ['http://localhost:5173/', false], ['https://app.example/', true]]) {
+    assert.equal(sessionCookie(new URL(u)).secure, secure, u);
+    assert.equal(flagCookie(new URL(u)).secure, secure, u);
+  }
+  assert.equal(sessionCookie(new URL('https://app.example/')).httpOnly, true);
+});
