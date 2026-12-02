@@ -5,7 +5,7 @@ the web app (`web/`), from [`render.yaml`](../render.yaml) in the repository roo
 
 What the free plan means: the app sleeps after 15 minutes without visitors, and the next visit waits up to about a
 minute while it wakes; after that it is normal speed. No card is needed. One free web service can run all month
-(750 free hours). For an always-on server instead, see [`deploy_oracle.md`](deploy_oracle.md).
+(750 free hours).
 
 ## 1. Get the code onto GitHub
 
@@ -50,8 +50,27 @@ curl -sI https://jobscanr-web.onrender.com/login
 
 Expect `200` (the first request after a pause can take a minute), a `content-security-policy` header with
 `script-src 'self' 'nonce-…'`, and `strict-transport-security`. Then sign in with Google in a browser. A Google
-account without a `users` row is signed out with "This Google account has no JobScanr access yet"; adding people
-is in [`deploy_oracle.md`](deploy_oracle.md#10-letting-someone-in) step 10, and works the same here.
+account without a `users` row is signed out with "This Google account has no JobScanr access yet" (next section).
+
+## Letting someone in
+
+Only Google accounts with a `users` row get in. To add one:
+
+1. The person signs in once. They are refused, but Supabase now has their account: find their **User UID** in
+   **Authentication → Users**.
+2. From your own machine (with the production `DATABASE_URL` in `.env`), preview, then create their row:
+
+```bash
+python -m scripts.migrate_to_multiuser --dry-run --email them@example.com --auth-user-id <their User UID> --profile profile.json
+```
+
+```bash
+python -m scripts.migrate_to_multiuser --email them@example.com --auth-user-id <their User UID> --profile profile.json
+```
+
+Run it once per person: for an email that already has a row, it overwrites that row's job filters. The script also
+applies `db/schema.sql` first. The `--profile` file sets their starting job filters; they can change everything in
+Settings afterwards.
 
 ## Updating
 
@@ -64,7 +83,6 @@ still go through CI's `sync-db` job on merge to `main`.
   this size. Keep it at one instance.
 - Visitor addresses come from `CF-Connecting-IP`, which Render's edge sets on every request, so they cannot be
   forged by the visitor (Render's own guidance for rate limiting).
-- The free machine is small (a fraction of a CPU, 512 MB), so pages are a little slower than on a paid plan or the
-  Oracle server.
+- The free machine is small (a fraction of a CPU, 512 MB), so pages are a little slower than on a paid plan.
 - Remote fill: off (`REMOTE_APPLY_ENABLED=false`). To try it, set it to `true` and add the provider settings from
   `.env.example` under **Environment**.
