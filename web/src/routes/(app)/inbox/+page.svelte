@@ -52,6 +52,18 @@
   const onMsOutside = (e: PointerEvent) => {
     if (msOpen && !(e.target as Element).closest('.ms')) msOpen = false;
   };
+  // The toggle only shows when the clamped description actually hides text. Reading desc re-runs this for each new description.
+  let overflows = $state(false);
+  const watchOverflow = (n: HTMLElement) => {
+    void desc?.d;
+    const check = () => {
+      if (!expanded) overflows = n.scrollHeight > n.clientHeight + 1;
+    };
+    const ro = new ResizeObserver(check);
+    ro.observe(n);
+    check();
+    return () => ro.disconnect();
+  };
   let opened = $state<Set<number>>(new Set()); // opened in this visit, before the next load
   const unread = (r: ApplicationRecord) => r.status === 'manual_apply' && !r.opened_at && !opened.has(r.id);
 
@@ -414,7 +426,7 @@
           </div>
         {/if}
 
-        <section class="about" aria-labelledby="aboutHead" aria-busy={desc?.state === 'loading'}>
+        <section class="about" class:open={expanded} aria-labelledby="aboutHead" aria-busy={desc?.state === 'loading'}>
           <div class="about-head">
             <h3 id="aboutHead" class="step">About the role</h3>
             <span class="about-src">{desc?.state === 'missing' ? 'Not available' : `From ${companyPossessive(sel.company_name)} job post`}</span>
@@ -426,16 +438,18 @@
                   {#each desc.d.facts as x (x.k)}<div><dt>{x.k}</dt><dd>{x.v}</dd></div>{/each}
                 </dl>
               {/if}
-              <div class="desc" class:is-clamped={!expanded}>
+              <div class="desc" class:is-clamped={!expanded} {@attach watchOverflow}>
                 {#each desc.d.blocks as b, i (i)}
                   {#if 'h' in b}<h4>{b.h}</h4>
                   {:else if 'p' in b}<p>{b.p}</p>
                   {:else}<ul>{#each b.li as it, j (j)}<li>{it}</li>{/each}</ul>{/if}
                 {/each}
               </div>
-              <button class="linkbtn" type="button" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>
-                {expanded ? 'Show less' : 'Show full description'}
-              </button>
+              {#if overflows || expanded}
+                <button class="linkbtn" type="button" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>
+                  {expanded ? 'Show less' : 'Show full description'}
+                </button>
+              {/if}
             </div>
           {:else if desc?.id === sel.id && desc.state === 'missing'}
             <div class="missing" role="status">
@@ -475,9 +489,22 @@
               {/if}
             </div>
           </section>
+          <section style="display: flex; flex-direction: column; gap: 10px">
+            <h3 class="step">2 · Attach your CV</h3>
+            {#if data.profile?.resume_filename}
+              <form method="POST" action="/settings?/downloadCv">
+                <button type="submit" class="btn">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>
+                  Download {data.profile.resume_filename}
+                </button>
+              </form>
+            {:else}
+              <p class="help">No CV yet. <a href="/settings?section=details">Upload one in Settings</a>.</p>
+            {/if}
+          </section>
           {#if fields.length}
-            <section style="display: flex; flex-direction: column; gap: 10px">
-              <h3 class="step">2 · Copy your details</h3>
+            <section style="display: flex; flex-direction: column; gap: 10px; padding-bottom: 24px">
+              <h3 class="step">3 · Copy your details</h3>
               <dl class="details">
                 {#each fields as [label, value] (label)}
                   <div>
@@ -494,19 +521,6 @@
               <p aria-live="polite" class="copied-msg">{copyMsg}</p>
             </section>
           {/if}
-          <section style="display: flex; flex-direction: column; gap: 10px; padding-bottom: 24px">
-            <h3 class="step">3 · Attach your CV</h3>
-            {#if data.profile?.resume_filename}
-              <form method="POST" action="/settings?/downloadCv">
-                <button type="submit" class="btn">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>
-                  Download {data.profile.resume_filename}
-                </button>
-              </form>
-            {:else}
-              <p class="help">No CV yet. <a href="/settings?section=details">Upload one in Settings</a>.</p>
-            {/if}
-          </section>
         {:else}
           <dl class="status-dl">
             <div>
