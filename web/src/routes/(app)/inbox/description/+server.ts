@@ -16,12 +16,25 @@ const DEMO: Description = {
   ]
 };
 
+// Demo role 101 gets a very long description, to try the collapsed box, "Show full description" and scrolling.
+const LONG_DEMO: Description = {
+  ...DEMO,
+  blocks: [
+    ...DEMO.blocks,
+    ...Array.from({ length: 12 }, (_, i): Description['blocks'][number][] => [
+      { h: `Section ${i + 1}: what the team cares about` },
+      { p: 'We are a small, product-minded team that ships often and reviews each other’s work carefully. You will pair with senior engineers, own features end to end, and see your changes reach real users within days, not quarters.' },
+      { li: ['Design and build APIs that other teams depend on', 'Improve reliability, observability and performance', 'Mentor interns and write clear documentation'] }
+    ]).flat()
+  ]
+};
+
 /** The open role's description, read live from its job board (#141). Never stored (constitution 1.3). */
 export const GET: RequestHandler = async ({ locals, url }) => {
   const idRaw = url.searchParams.get('id') ?? '';
   if (!/^\d{1,15}$/.test(idRaw)) error(400, 'Unknown role.');
   const live = locals.user && locals.supabase && isSupabaseConfigured() && locals.user.id !== 'demo-user-id';
-  if (!live) return json(DEMO);
+  if (!live) return json(idRaw === '101' ? LONG_DEMO : DEMO);
 
   // Row-level security limits this to the user's own applications.
   const { data } = await locals.supabase

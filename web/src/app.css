@@ -145,13 +145,16 @@ a:hover { color: #ffffff; }
   .detail-inner > :not(.about):not(.apply-col) { grid-column: 1 / -1; }
   .detail-inner > .about { grid-column: 1; }
   .detail-inner > .apply-col { grid-column: 2; }
-  /* The description is as tall as the apply steps and scrolls inside: height 0 + min-height 100% keeps it out of the row's sizing. */
-  .detail-inner > .about { height: 0; min-height: 100%; padding-bottom: 0; border-bottom: 0; }
-  .about > .enter { flex: 1; min-height: 0; }
-  .about .desc { flex: 1; min-height: 0; overflow-y: auto; max-width: none; }
-  .about .desc.is-clamped { max-height: none; -webkit-mask-image: none; mask-image: none; }
-  .about .linkbtn { display: none; }
+  /* Collapsed, the description is as tall as the apply steps, but never taller than what leaves "Show full description" above the bottom bar (height 0 + min-height keeps it out of the row's sizing);
+     "Show full description" lets it grow to its full length and the pane scrolls. */
+  .detail-inner > .about:not(.open) { height: 0; min-height: min(100%, calc(100dvh - 340px)); padding-bottom: 0; border-bottom: 0; }
+  .about:not(.open) > .enter { flex: 1; min-height: 0; }
+  .about:not(.open) .desc.is-clamped { flex: 1; min-height: 0; max-height: none; }
   .apply-col .details { grid-template-columns: minmax(0, 1fr); }
+  /* Tighter, so the whole column and the bottom border of the last row fit in one view. */
+  .apply-col { gap: 16px; }
+  .apply-col .details > div { padding: 5px 14px; }
+  .apply-col .details .copy { height: 26px; }
 }
 .role-company { font-size: 15px; font-weight: 700; color: #c9cfda; }
 .role-title { margin: 0; font-size: 36px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.08; }
