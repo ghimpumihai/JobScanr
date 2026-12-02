@@ -1,0 +1,31 @@
+# Render Blueprint for the web app (web/). The scraper and the email digest stay on GitHub Actions.
+# Setup: docs/deploy_render.md. Values marked sync: false are asked for when the Blueprint is created.
+services:
+  - type: web
+    name: jobscanr-web
+    runtime: node
+    plan: free # sleeps after 15 idle minutes; the next visit waits up to a minute
+    region: frankfurt # next to the Supabase project (eu-central-1)
+    rootDir: web
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start # node build, with BODY_SIZE_LIMIT=3M so a 2 MB CV fits
+    healthCheckPath: /login
+    autoDeploy: true # every push to the branch the Blueprint follows (main)
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # https://<service name>.onrender.com, or your own domain. Form actions are refused from any other origin.
+      - key: ORIGIN
+        sync: false
+      # Render's edge (Cloudflare) overwrites this header on every request, so visitors cannot forge it; the rate
+      # limits count per this address. X-Forwarded-For would be spoofable here.
+      - key: ADDRESS_HEADER
+        value: CF-Connecting-IP
+      - key: SUPABASE_URL
+        sync: false
+      # The publishable (anon) key. Never the secret (service-role) key.
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      # Remote fill trial: off unless set to true, with the provider settings from .env.example.
+      - key: REMOTE_APPLY_ENABLED
+        value: "false"
