@@ -128,11 +128,6 @@ def test_build_plan_keeps_equal_opportunity_questions_out_of_the_plan():
     assert "Female" not in json.dumps(plan)
 
 
-def test_allowlist_parsing():
-    assert fill_plan.allowlisted_user_ids("") == set()
-    assert fill_plan.allowlisted_user_ids(" 3, 7,,x") == {3, 7}
-
-
 def _client(status=200, questions=None, calls=None):
     def handler(request: httpx.Request) -> httpx.Response:
         if calls is not None:
@@ -144,7 +139,6 @@ def _client(status=200, questions=None, calls=None):
 
 @pytest.mark.anyio
 async def test_build_fill_plans_writes_one_plan_per_open_posting(monkeypatch):
-    monkeypatch.setenv("REMOTE_APPLY_USER_IDS", "7")
     calls: list[str] = []
     questions = [{"id": 2, "label": "Will you require visa sponsorship?", "required": True, "fields": []}]
     cand = {"application_id": 55, "user_id": 7, "posting": POSTING}
@@ -155,7 +149,7 @@ async def test_build_fill_plans_writes_one_plan_per_open_posting(monkeypatch):
         async with _client(questions=questions, calls=calls) as client:
             assert await fill_plan.build_fill_plans([USER, {**USER, "id": 8}], client) == 1
 
-    mock_list.assert_called_once_with([7])  # only allowlisted users
+    mock_list.assert_called_once_with([7, 8])  # every user
     assert calls == ["https://boards-api.greenhouse.io/v1/boards/acme/jobs/123?questions=true"]
     app_id, plan = mock_upsert.call_args[0]
     assert app_id == 55 and plan["fields"][0]["value"] == "No"
@@ -166,7 +160,6 @@ async def test_build_fill_plans_writes_one_plan_per_open_posting(monkeypatch):
 @pytest.mark.anyio
 @pytest.mark.parametrize("status", [404, 500])
 async def test_build_fill_plans_skips_closed_or_failing_postings(monkeypatch, status):
-    monkeypatch.setenv("REMOTE_APPLY_USER_IDS", "7")
     cand = {"application_id": 55, "user_id": 7, "posting": POSTING}
     with (
         patch("db.queries.list_fill_plan_candidates", return_value=[cand]),
@@ -175,17 +168,6 @@ async def test_build_fill_plans_skips_closed_or_failing_postings(monkeypatch, st
         async with _client(status=status) as client:
             assert await fill_plan.build_fill_plans([USER], client) == 0
     mock_upsert.assert_not_called()
-
-
-@pytest.mark.anyio
-async def test_build_fill_plans_with_no_allowlist_touches_nothing(monkeypatch):
-    monkeypatch.delenv("REMOTE_APPLY_USER_IDS", raising=False)
-    calls: list[str] = []
-    with patch("db.queries.list_fill_plan_candidates") as mock_list:
-        async with _client(calls=calls) as client:
-            assert await fill_plan.build_fill_plans([USER], client) == 0
-    mock_list.assert_not_called()
-    assert calls == []
 
 
 def _pipeline_patches(users, jobs):
@@ -208,9 +190,8 @@ def _pipeline_patches(users, jobs):
 
 
 @pytest.mark.anyio
-async def test_scrape_step_never_builds_fill_plans_even_with_an_allowlist(monkeypatch):
+async def test_scrape_step_never_builds_fill_plans_even_when_remote_fill_is_on(monkeypatch):
     # Plans are built by their own digest.yml step, the only one given the Groq and service-role keys.
-    monkeypatch.setenv("REMOTE_APPLY_USER_IDS", "7")
     args = MagicMock(profile=None, dry_run=False, failures_file=None, platforms=None, skip_platforms=None)
     args.no_email = True
     users = [{**USER, "auto_apply_mode": "approval_required", "profile_filters": {"titles": ["engineer"]}}]
@@ -445,7 +426,6 @@ async def _build(user, cands, groq_requests, load=CV):
 
 @pytest.mark.anyio
 async def test_build_fill_plans_drafts_from_the_plain_text_description(monkeypatch):
-    monkeypatch.setenv("REMOTE_APPLY_USER_IDS", "7")
     monkeypatch.setenv("GROQ_API_KEY", "gsk")
     monkeypatch.delenv("GROQ_MODEL", raising=False)
     groq: list[httpx.Request] = []
@@ -468,7 +448,6 @@ async def test_build_fill_plans_drafts_from_the_plain_text_description(monkeypat
     ],
 )
 async def test_build_fill_plans_without_opt_in_cv_or_key_sends_nothing_to_groq(monkeypatch, caplog, user, key):
-    monkeypatch.setenv("REMOTE_APPLY_USER_IDS", "7")
     monkeypatch.setenv("GROQ_API_KEY", key)
     caplog.set_level(logging.WARNING)
     groq: list[httpx.Request] = []
@@ -481,7 +460,6 @@ async def test_build_fill_plans_without_opt_in_cv_or_key_sends_nothing_to_groq(m
 
 @pytest.mark.anyio
 async def test_build_fill_plans_reads_the_cv_once_per_user(monkeypatch):
-    monkeypatch.setenv("REMOTE_APPLY_USER_IDS", "7")
     monkeypatch.setenv("GROQ_API_KEY", "gsk")
     groq: list[httpx.Request] = []
     cands = [{"application_id": n, "user_id": 7, "posting": POSTING, "previous_plan": None} for n in (55, 56)]
@@ -492,7 +470,6 @@ async def test_build_fill_plans_reads_the_cv_once_per_user(monkeypatch):
 
 @pytest.mark.anyio
 async def test_a_drafting_error_still_writes_the_plan(monkeypatch):
-    monkeypatch.setenv("REMOTE_APPLY_USER_IDS", "7")
     monkeypatch.setenv("GROQ_API_KEY", "gsk")
     cands = [{"application_id": 55, "user_id": 7, "posting": POSTING, "previous_plan": None}]
     with patch("jobs.apply.fill_plan.add_drafts", new_callable=AsyncMock, side_effect=RuntimeError("boom")):
@@ -701,7 +678,6 @@ async def _build_memory(user, cands, saved, groq_requests, add_pending=None):
 
 @pytest.mark.anyio
 async def test_build_fill_plans_links_known_questions_and_saves_new_ones_once(monkeypatch):
-    monkeypatch.setenv("REMOTE_APPLY_USER_IDS", "7")
     monkeypatch.setenv("GROQ_API_KEY", "gsk")
     groq: list[httpx.Request] = []
     cands = [{"application_id": n, "user_id": 7, "posting": POSTING, "previous_plan": None} for n in (55, 56)]
@@ -718,7 +694,6 @@ async def test_build_fill_plans_links_known_questions_and_saves_new_ones_once(mo
 @pytest.mark.anyio
 @pytest.mark.parametrize(("opted_in", "key"), [(False, "gsk"), (True, "")])
 async def test_build_fill_plans_without_opt_in_or_key_matches_exactly_and_never_calls_groq(monkeypatch, opted_in, key):
-    monkeypatch.setenv("REMOTE_APPLY_USER_IDS", "7")
     monkeypatch.setenv("GROQ_API_KEY", key)
     groq: list[httpx.Request] = []
     cands = [{"application_id": 55, "user_id": 7, "posting": POSTING, "previous_plan": None}]
@@ -728,7 +703,6 @@ async def test_build_fill_plans_without_opt_in_or_key_matches_exactly_and_never_
 
 @pytest.mark.anyio
 async def test_plans_are_written_when_the_answer_memory_fails(monkeypatch, caplog):
-    monkeypatch.setenv("REMOTE_APPLY_USER_IDS", "7")
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     caplog.set_level(logging.WARNING)
     cands = [{"application_id": 55, "user_id": 7, "posting": POSTING, "previous_plan": None}]
@@ -762,14 +736,13 @@ def test_fill_plans_have_their_own_entry_point_for_their_own_workflow_step():
     )
     plans = plans.split("- name:")[0]
     assert "python -m jobs.apply.fill_plan" in plans
-    for key in ("SUPABASE_SERVICE_ROLE_KEY", "REMOTE_APPLY_USER_IDS"):
+    for key in ("SUPABASE_SERVICE_ROLE_KEY",):
         assert key in plans and key not in scrape  # the scraping step never gets them
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(("opted_in", "key"), [(False, "gsk"), (True, "")])
 async def test_questions_skipped_before_keep_their_saved_answers_when_drafting_is_off(monkeypatch, opted_in, key):
-    monkeypatch.setenv("REMOTE_APPLY_USER_IDS", "7")
     monkeypatch.setenv("GROQ_API_KEY", key)
     previous = {"for_user": [{"name": "question_4", "label": "Why Acme?", "reason": "no_confident_answer"}]}
     cands = [{"application_id": 55, "user_id": 7, "posting": POSTING, "previous_plan": previous}]

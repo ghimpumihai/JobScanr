@@ -67,10 +67,6 @@ export function isEnabled(): boolean {
   return process.env.REMOTE_APPLY_ENABLED === 'true';
 }
 
-export function isAllowlisted(userId: number): boolean {
-  return (process.env.REMOTE_APPLY_USER_IDS ?? '').split(',').some((part) => part.trim() === String(userId));
-}
-
 /** The bare application form on the ATS's own host, or null. */
 export function formUrl(platform: string, posting: { url?: string | null; external_id?: string; ats_identifier?: string }, plan: FillPlan | null): string | null {
   let url: string | null = null;
@@ -112,7 +108,6 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
     .eq('auth_user_id', authUserId)
     .single();
   if (userError || !user) throw new RemoteError(500, 'Could not load your profile.');
-  if (!isAllowlisted(user.id)) throw new RemoteError(403, 'Fill it for me is only open to the trial group.');
 
   const { data: app } = await sb
     .from('applications')

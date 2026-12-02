@@ -4,7 +4,7 @@ import type { SavedAnswer, UserProfile } from '$lib/types';
 import { isSupabaseConfigured } from '$lib/supabase/server';
 import { checkCvFile } from '$lib/cvFile';
 import { safeHttpUrl } from '$lib/safeUrl';
-import { isAllowlisted, isEnabled } from '$lib/server/remoteApply/session';
+import { isEnabled } from '$lib/server/remoteApply/session';
 import { DEGREES, EEO_FIELDS, PREFER_NOT } from '$lib/eeo';
 
 const MOCK_PROFILE: UserProfile = {
@@ -202,7 +202,7 @@ export const load: PageServerLoad = async ({ locals }) => {
       .order('first_seen_at');
     if (answersError) console.error('Failed to load saved answers:', answersError.message);
     const answers: SavedAnswer[] = (rows ?? []).sort((a, b) => Number(a.answer !== null) - Number(b.answer !== null));
-    return { profile: liveProfile, loadError: false, remoteApply: isEnabled() && isAllowlisted(data.id), answers };
+    return { profile: liveProfile, loadError: false, remoteApply: isEnabled(), answers };
   }
 
   return { profile: MOCK_PROFILE, loadError: false, remoteApply: isEnabled(), answers: [] as SavedAnswer[] };

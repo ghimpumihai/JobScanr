@@ -301,7 +301,6 @@ test('start: a deleted saved answer is left for the user', async () => {
 
 const refusals = [
   ['the switch is off', () => (process.env.REMOTE_APPLY_ENABLED = 'false'), {}, 503],
-  ['the user is not in the trial', () => (process.env.REMOTE_APPLY_USER_IDS = '3'), {}, 403],
   ['the application is not To Apply', null, { app: { ...APP, status: 'submitted' } }, 409],
   ['the platform is Workday', null, { app: { ...APP, job_postings: { ...APP.job_postings, companies: { ats_platform: 'workday' } } } }, 422],
   ['the daily cap is used', null, { count: 5 }, 429],

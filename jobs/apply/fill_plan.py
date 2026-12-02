@@ -41,12 +41,6 @@ GROQ_CALLS_PER_RUN = 40
 GROQ_CALLS_PER_USER = 15
 
 
-def allowlisted_user_ids(raw: str | None = None) -> set[int]:
-    """REMOTE_APPLY_USER_IDS, e.g. "3,7". Empty or unset means the spike is off."""
-    raw = os.environ.get("REMOTE_APPLY_USER_IDS", "") if raw is None else raw
-    return {int(part) for part in raw.split(",") if part.strip().isdigit()}
-
-
 def greenhouse_form_url(posting: JobPosting) -> str | None:
     """The bare application form. Hosted board pages of some employers (Databricks, Datadog) redirect to their own
     careers site, where the form sits in an iframe; the embed URL serves the form itself (Task 3.4, 2026-11-23)."""
@@ -263,12 +257,11 @@ async def add_memory_links(
 
 
 async def build_fill_plans(users: list[User], client: httpx.AsyncClient | None = None) -> int:
-    """Build or refresh plans for allowlisted users' Greenhouse To Apply rows. Returns plans written.
+    """Build or refresh plans for every user's Greenhouse To Apply rows. Returns plans written.
 
     One posting at a time: a handful of users, and no DB connection is held during the GETs.
     """
-    allowed = allowlisted_user_ids()
-    by_id = {u["id"]: u for u in users if u.get("id") in allowed}
+    by_id = {u["id"]: u for u in users if u.get("id") is not None}
     if not by_id:
         return 0
     if client is None:

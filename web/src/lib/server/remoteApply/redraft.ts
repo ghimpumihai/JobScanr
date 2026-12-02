@@ -9,7 +9,7 @@ import { fetchDescription } from '../description';
 import PROMPT from '../../../../../jobs/apply/draft_prompt.json';
 import { typeAnswer, type FillPlan } from './fill';
 import { isSignedSession, SESSION_SECONDS } from './provider';
-import { deps, firstPage, isAllowlisted, isEnabled, onFormHost, RemoteError } from './session';
+import { deps, firstPage, isEnabled, onFormHost, RemoteError } from './session';
 
 export const PER_QUESTION = 3;
 export const PER_SESSION = 10; // with DAILY_CAP sessions, at most 50 Groq calls per user per day
@@ -132,7 +132,6 @@ export async function redraft(
     .eq('auth_user_id', authUserId)
     .single();
   if (!user) throw new RemoteError(500, 'Could not load your profile.');
-  if (!isAllowlisted(user.id)) throw new RemoteError(403, 'Fill it for me is only open to the trial group.');
   if (!user.llm_drafts_enabled) throw new RemoteError(403, 'Turn on drafted answers in Settings first.');
 
   const { data: row } = await sb
