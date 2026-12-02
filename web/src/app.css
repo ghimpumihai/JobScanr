@@ -186,7 +186,7 @@ a:hover { color: #ffffff; }
 .details dd { display: contents; }
 .details dd > span { grid-column: 1; margin-top: 2px; font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
 .details .copy { grid-column: 2; grid-row: 1 / span 2; }
-.copy { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 70px; height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid #2a2e37; background: #1d2026; color: #ffffff; font-family: inherit; font-weight: 700; font-size: 12px; line-height: 1; cursor: pointer; flex: none; }
+.copy { display: inline-flex; align-items: center; justify-content: center; gap: 4px; width: 86px; /* fixed: "✓ Copied" is wider than "Copy" and would push the value text */ height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid #2a2e37; background: #1d2026; color: #ffffff; font-family: inherit; font-weight: 700; font-size: 12px; line-height: 1; cursor: pointer; flex: none; }
 .copy:hover { background: #2a2e37; border-color: #3a404c; }
 .copy.is-done, .copy.is-done:hover { background: rgba(61, 220, 151, .12); border-color: #2e7d5b; color: #3ddc97; animation: copyPop .22s var(--ease) both; }
 .copied-msg { margin: 0; min-height: 18px; font-size: 13px; font-weight: 600; color: #3ddc97; }

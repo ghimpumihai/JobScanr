@@ -84,5 +84,5 @@ still go through CI's `sync-db` job on merge to `main`.
 - Visitor addresses come from `CF-Connecting-IP`, which Render's edge sets on every request, so they cannot be
   forged by the visitor (Render's own guidance for rate limiting).
 - The free machine is small (a fraction of a CPU, 512 MB), so pages are a little slower than on a paid plan.
-- Remote fill: off (`REMOTE_APPLY_ENABLED=false`). To try it, set it to `true` and add the provider settings from
-  `.env.example` under **Environment**.
+- Remote fill: on (`REMOTE_APPLY_ENABLED=true`). Set `BROWSERBASE_API_KEY` and `BROWSERBASE_PROJECT_ID` (and optionally
+  `REMOTE_APPLY_SESSION_SECRET`, `GROQ_API_KEY`) under **Environment**; without the Browserbase keys a fill fails to start.

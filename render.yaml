@@ -10,7 +10,7 @@ services:
     buildCommand: npm ci && npm run build
     startCommand: npm run start # node build, with BODY_SIZE_LIMIT=3M so a 2 MB CV fits
     healthCheckPath: /login
-    autoDeploy: true # every push to the branch the Blueprint follows (main)
+    autoDeployTrigger: commit # every push to the branch the Blueprint follows (main); replaces the deprecated autoDeploy
     # Redeploy only for web app changes, not for the link fixer's seed/companies.json PRs. rootDir alone should do
     # this, but the explicit filter does not depend on it. Paths are from the repository root.
     buildFilter:
@@ -31,6 +31,16 @@ services:
       # The publishable (anon) key. Never the secret (service-role) key.
       - key: SUPABASE_ANON_KEY
         sync: false
-      # Remote fill trial: off unless set to true, with the provider settings from .env.example.
+      # Remote fill ("Fill it for me"): on, with the Browserbase provider. Secrets are set in the Render dashboard.
       - key: REMOTE_APPLY_ENABLED
-        value: "false"
+        value: "true"
+      - key: BROWSERBASE_API_KEY
+        sync: false
+      - key: BROWSERBASE_PROJECT_ID
+        sync: false
+      # Signs provider session ids and consent tokens; without it the Browserbase key is used.
+      - key: REMOTE_APPLY_SESSION_SECRET
+        sync: false
+      # Drafts open-ended answers in fill plans; without it those questions are left for the user.
+      - key: GROQ_API_KEY
+        sync: false
