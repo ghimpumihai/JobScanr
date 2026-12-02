@@ -11,6 +11,11 @@ services:
     startCommand: npm run start # node build, with BODY_SIZE_LIMIT=3M so a 2 MB CV fits
     healthCheckPath: /login
     autoDeploy: true # every push to the branch the Blueprint follows (main)
+    # Redeploy only for web app changes, not for the link fixer's seed/companies.json PRs. rootDir alone should do
+    # this, but the explicit filter does not depend on it. Paths are from the repository root.
+    buildFilter:
+      paths:
+        - web/**
     envVars:
       - key: NODE_VERSION
         value: "22"
