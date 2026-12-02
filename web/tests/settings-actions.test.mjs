@@ -349,8 +349,6 @@ test('load shows the drafts card only to remote fill users', async () => {
     const loaded = await load(world({ llm_drafts_enabled: true }));
     assert.equal(loaded.profile.llm_drafts_enabled, true);
     assert.equal(loaded.remoteApply, true);
-    process.env.REMOTE_APPLY_USER_IDS = '2';
-    assert.equal((await load(world())).remoteApply, false);
     assert.equal((await load(world())).profile.llm_drafts_enabled, false); // column missing or null: off
     process.env.REMOTE_APPLY_ENABLED = 'false';
     process.env.REMOTE_APPLY_USER_IDS = '1';

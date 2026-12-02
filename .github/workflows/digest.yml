@@ -53,7 +53,6 @@ jobs:
         run: python -m jobs.apply.fill_plan
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          REMOTE_APPLY_USER_IDS: ${{ vars.REMOTE_APPLY_USER_IDS }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
 

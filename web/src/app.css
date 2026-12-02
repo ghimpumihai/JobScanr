@@ -123,7 +123,6 @@ a:hover { color: #ffffff; }
 .ms { position: relative; flex: 0 0 148px; }
 .picker { width: 100%; text-align: left; -webkit-appearance: none; appearance: none; padding-right: 40px; cursor: pointer; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239aa3b2' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 14px center; }
 .picker:hover { border-color: #4a505c; }
-.ms-scrim { position: fixed; inset: 0; z-index: 30; border: 0; padding: 0; background: transparent; cursor: default; }
 .ms-pop { position: absolute; right: 0; width: 260px; top: calc(100% + 6px); z-index: 31; padding: 6px; border-radius: 14px; background: #15171c; border: 1px solid #2a2e37; box-shadow: 0 16px 40px rgba(0, 0, 0, .5); transform-origin: 50% 0; animation: pop .18s var(--ease) both; }
 .ms-opt { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 0 10px; border-radius: 8px; font-size: 14px; font-weight: 700; color: #c9cfda; cursor: pointer; }
 .ms-opt:hover { background: #1d2026; color: #ffffff; }
@@ -145,7 +144,13 @@ a:hover { color: #ffffff; }
   .detail-inner { max-width: 1160px; display: grid; grid-template-columns: minmax(0, 1fr) 340px; column-gap: 56px; align-items: start; align-content: start; }
   .detail-inner > :not(.about):not(.apply-col) { grid-column: 1 / -1; }
   .detail-inner > .about { grid-column: 1; }
-  .detail-inner > .apply-col { grid-column: 2; position: sticky; top: 0; }
+  .detail-inner > .apply-col { grid-column: 2; }
+  /* The description is as tall as the apply steps and scrolls inside: height 0 + min-height 100% keeps it out of the row's sizing. */
+  .detail-inner > .about { height: 0; min-height: 100%; padding-bottom: 0; border-bottom: 0; }
+  .about > .enter { flex: 1; min-height: 0; }
+  .about .desc { flex: 1; min-height: 0; overflow-y: auto; max-width: none; }
+  .about .desc.is-clamped { max-height: none; -webkit-mask-image: none; mask-image: none; }
+  .about .linkbtn { display: none; }
   .apply-col .details { grid-template-columns: minmax(0, 1fr); }
 }
 .role-company { font-size: 15px; font-weight: 700; color: #c9cfda; }

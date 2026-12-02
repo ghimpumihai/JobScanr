@@ -48,6 +48,10 @@
       msTrigger?.focus();
     }
   };
+  // Any press outside the picker closes it, wherever it lands (the old scrim only covered its own stacking context).
+  const onMsOutside = (e: PointerEvent) => {
+    if (msOpen && !(e.target as Element).closest('.ms')) msOpen = false;
+  };
   let opened = $state<Set<number>>(new Set()); // opened in this visit, before the next load
   const unread = (r: ApplicationRecord) => r.status === 'manual_apply' && !r.opened_at && !opened.has(r.id);
 
@@ -269,7 +273,7 @@
 </script>
 
 <svelte:head><title>{tabLabel} · JobScanr</title></svelte:head>
-<svelte:window onkeydown={onMsKey} />
+<svelte:window onkeydown={onMsKey} onpointerdown={onMsOutside} />
 
 <section class="list" aria-labelledby="inboxTitle">
   <header class="list-head">
@@ -304,8 +308,6 @@
           <span class="one" style="display: block">{msLabel}</span>
         </button>
         {#if msOpen}
-          <!-- Pointer-only: keyboard users close with Escape or Done, so the scrim must not be the first tab stop. -->
-          <button class="ms-scrim" type="button" tabindex="-1" aria-hidden="true" onclick={() => (msOpen = false)}></button>
           <div class="ms-pop" role="group" aria-label="Platforms">
             {#each platformCounts as p (p.id)}
               <label class="ms-opt">

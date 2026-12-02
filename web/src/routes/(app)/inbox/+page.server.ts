@@ -3,7 +3,7 @@ import type { PageServerLoad, Actions } from './$types';
 import type { ApplicationRecord, ApplicationStatus, ATSPlatform } from '$lib/types';
 import { isSupabaseConfigured } from '$lib/supabase/server';
 import { safeHttpUrl } from '$lib/safeUrl';
-import { checkSession, DAILY_CAP, isAllowlisted, isEnabled, RemoteError, startSession } from '$lib/server/remoteApply/session';
+import { checkSession, DAILY_CAP, isEnabled, RemoteError, startSession } from '$lib/server/remoteApply/session';
 import { redraft } from '$lib/server/remoteApply/redraft';
 import { consentToken, hasConsent } from '$lib/server/remoteApply/consent';
 
@@ -171,7 +171,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     portfolio: text(urls.portfolio),
     resume_filename: text(p.resume_filename)
   };
-  const remoteApply = isEnabled() && isAllowlisted(p.id);
+  const remoteApply = isEnabled();
   return { tab, applications, counts, profile, loadError: false, demo: false, remoteApply, remoteProvider: remoteProviderLabel(), fillsLeft: remoteApply ? await fillsLeft(locals.supabase, p.id) : 0 };
 };
 
