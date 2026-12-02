@@ -435,11 +435,23 @@ async function requiredEmpty(page: Page): Promise<string[]> {
   });
 }
 
+/** Thrown before a write when the page is no longer where fillPage started: nothing more is typed or uploaded. */
+export class LeftFormError extends Error {
+  name = 'LeftFormError';
+}
+// The origin each page was at when fillPage started; the caller checked it is the ATS form host.
+const homes = new WeakMap<Page, string>();
+function stayHome(page: Page) {
+  const home = homes.get(page);
+  if (home !== undefined && new URL(page.url()).origin !== home) throw new LeftFormError();
+}
+
 async function setValue(
   page: Page,
   control: Control,
   field: { value: string | number | boolean; option_label?: string; labelOnly?: boolean }
 ): Promise<boolean> {
+  stayHome(page); // outside the try below, so a page that navigated away ends the fill instead of being skipped
   const el = byTag(page, control.index);
   const label = field.option_label ?? String(field.value);
   try {
@@ -469,6 +481,8 @@ async function setValue(
 }
 
 export async function fillPage(page: Page, plan: FillPlan | null, profile: FillProfile, cv: Cv | null): Promise<FillResult> {
+  // A script on the form can navigate while we wait or type; every write below first checks the page is still here.
+  homes.set(page, new URL(page.url()).origin);
   // Greenhouse renders its inputs on the server: they exist before its scripts arrive, and until then dropdowns
   // cannot open and typed values and the CV never reach the form's own state (#137, a slow remote browser).
   await page.waitForLoadState('networkidle', { timeout: SETTLE_MS }).catch(() => {});
@@ -485,6 +499,7 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
     const target = files.find((c) => /resume|\bcv\b|curriculum/.test(c.text)) ?? (files.length === 1 ? files[0] : undefined);
     result.planned += 1;
     if (target) {
+      stayHome(page);
       try {
         await byTag(page, target.index).setInputFiles(cv, { timeout: 5000 });
         result.cvAttached = true;
@@ -584,6 +599,7 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
     const pick = radios[eeoChoice(category, radios.map((r) => r.prompts[0]), profile.eeo)];
     // By its label: Ashby styles the input itself away, so clicking it directly can miss.
     const target = pick && (pick.id ? page.locator(`label[for="${pick.id.replace(/["\\]/g, '\\$&')}"]`) : byTag(page, pick.index));
+    stayHome(page);
     const ok = target ? await target.click({ timeout: ACTION_MS }).then(() => byTag(page, pick.index).isChecked({ timeout: STEP_MS }), () => false) : false;
     if (ok) {
       result.filled += 1;

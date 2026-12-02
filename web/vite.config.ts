@@ -1,9 +1,20 @@
 import { sveltekit } from '@sveltejs/kit/vite';
-import adapter from '@sveltejs/adapter-auto';
+import adapter from '@sveltejs/adapter-node';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  plugins: [sveltekit({ adapter: adapter(), alias: { $lib: 'src/lib' } })],
+  plugins: [
+    sveltekit({
+      adapter: adapter(),
+      alias: { $lib: 'src/lib' },
+      // Scripts only from this app (Kit adds a nonce or hash for its own inline start-up script); no plugins, no
+      // <base> rewrites. Styles, fonts and frames are left open: the live view is a provider iframe.
+      csp: {
+        mode: 'auto',
+        directives: { 'script-src': ['self'], 'object-src': ['none'], 'base-uri': ['self'], 'frame-ancestors': ['none'] }
+      }
+    })
+  ],
   envDir: '../',
   server: {
     port: 5173,

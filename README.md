@@ -96,6 +96,8 @@ python -m jobs.scrape_and_notify --dry-run
 
 **Deploy:** create the `production` and `sync-db` GitHub environments and add `DATABASE_URL`, `SMTP_*`, `DIGEST_EMAIL`, and optional `GROQ_API_KEY` (free, no credit card needed via [console.groq.com/keys](https://console.groq.com/keys); used for AI-assisted link repair and drafted answers) as secrets. The remote-fill spike also needs the `SUPABASE_SERVICE_ROLE_KEY` secret and the `REMOTE_APPLY_USER_IDS` variable. Merge to `main` → the schedules take over. See [`.env.example`](.env.example) for every variable.
 
+**Web app:** host `web/` as one long-running Node server (`npm run build`, then `npm run start`). For a free setup on Render, follow [`docs/deploy_render.md`](docs/deploy_render.md).
+
 ### Environment isolation
 
 | | production | staging | sync-db | sync-companies |

@@ -597,3 +597,23 @@ test('the submit trap itself catches a click on Submit', async () => {
   assert.equal(await page.evaluate(() => window.__submitted), true);
   await page.close();
 });
+
+test('a form that navigates to another site mid-fill gets no CV and no typing there', async () => {
+  // The form page sends the browser elsewhere while the fill waits for it to settle; the copy there must stay empty.
+  const { LeftFormError } = await vite.ssrLoadModule('/src/lib/server/remoteApply/fill.ts');
+  const form = (go) => `<form><label for="first_name">First Name</label><input id="first_name" name="first_name">
+    <label for="resume">Resume/CV</label><input id="resume" type="file"></form>${go}${TRAP}`;
+  const page = await browser.newPage();
+  await page.route('**', (route) => {
+    const host = new URL(route.request().url()).hostname;
+    if (host === 'form.test') return route.fulfill({ contentType: 'text/html', body: form(`<script>setTimeout(() => (location.href = 'https://other.test/'), 50)</script>`) });
+    if (host === 'other.test') return route.fulfill({ contentType: 'text/html', body: form('') });
+    return route.abort();
+  });
+  await page.goto('https://form.test/');
+  await assert.rejects(fillPage(page, null, PROFILE, CV), (e) => e instanceof LeftFormError);
+  assert.equal(new URL(page.url()).hostname, 'other.test');
+  assert.equal(await page.$eval('#resume', (el) => el.files.length), 0);
+  assert.equal(await page.inputValue('#first_name'), '');
+  await page.close();
+});

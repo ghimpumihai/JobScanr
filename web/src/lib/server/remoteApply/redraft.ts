@@ -9,7 +9,7 @@ import { fetchDescription } from '../description';
 import PROMPT from '../../../../../jobs/apply/draft_prompt.json';
 import { typeAnswer, type FillPlan } from './fill';
 import { isSignedSession, SESSION_SECONDS } from './provider';
-import { deps, firstPage, isAllowlisted, isEnabled, RemoteError } from './session';
+import { deps, firstPage, isAllowlisted, isEnabled, onFormHost, RemoteError } from './session';
 
 export const PER_QUESTION = 3;
 export const PER_SESSION = 10; // with DAILY_CAP sessions, at most 50 Groq calls per user per day
@@ -162,6 +162,7 @@ export async function redraft(
   count.total += 1;
   count.byQuestion.set(label, (count.byQuestion.get(label) ?? 0) + 1);
   counts.set(row.id, count);
+  const posting: any = (row.applications as any)?.job_postings; // nested join rows are untyped
   let spent = false;
   let content: string;
   let connection: Awaited<ReturnType<ReturnType<typeof deps.provider>['connection']>>;
@@ -178,7 +179,6 @@ export async function redraft(
     const cv = await redraftDeps.cvText({ name: user.resume_filename ?? user.resume_storage_path, buffer: Buffer.from(await blob.arrayBuffer()) });
     if (!cv) throw new RemoteError(422, 'JobScanr cannot read the text of your CV, so it cannot redraft this answer.');
 
-    const posting: any = (row.applications as any)?.job_postings; // nested join rows are untyped
     const jd = await jobDescription(posting?.companies?.ats_platform ?? '', posting?.companies?.ats_identifier ?? '', String(posting?.external_id ?? ''));
     spent = true;
     content = await groq(redraftMessages(label, jd, cv, note));
@@ -197,7 +197,10 @@ export async function redraft(
 
   const browser = await deps.connect(connection);
   try {
-    const leftForUser = await redraftDeps.typeAnswer(await firstPage(browser), entry.name, draft);
+    const page = await firstPage(browser);
+    // The user drives the live view and may have left the form; a draft is typed only on the ATS form host.
+    if (!onFormHost(page.url(), posting?.companies?.ats_platform ?? '')) throw new RemoteError(409, 'The form is no longer open in the live view, so nothing was typed.');
+    const leftForUser = await redraftDeps.typeAnswer(page, entry.name, draft);
     if (!leftForUser) throw new RemoteError(409, 'That question is no longer on the form.');
     return { draft, leftForUser };
   } finally {

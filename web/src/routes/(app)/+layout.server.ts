@@ -1,10 +1,10 @@
 import type { LayoutServerLoad } from './$types';
 import { isSupabaseConfigured } from '$lib/supabase/server';
 
-/** The scan runs daily at 06:00 UTC (GitHub Actions); the menu shows that schedule. */
+/** The scan is scheduled daily at 06:00 UTC (GitHub Actions). Only the schedule is shown: whether a run succeeded
+ * is not known here, so the menu does not claim one did. */
 function scanStatus(now: Date) {
-  const ranToday = now.getUTCHours() >= 6;
-  return { last: ranToday ? 'today' : 'yesterday', next: ranToday ? 'tomorrow' : 'today' };
+  return { next: now.getUTCHours() >= 6 ? 'tomorrow' : 'today' };
 }
 
 export const load: LayoutServerLoad = async ({ locals }) => {

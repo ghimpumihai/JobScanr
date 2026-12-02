@@ -399,7 +399,8 @@ CREATE TRIGGER trg_log_user_application_change
     EXECUTE FUNCTION log_user_application_change();
 
 -- Shared catalog tables (companies, job_postings): written only by the backend, which connects with a
--- role that bypasses RLS. Authenticated web users may read them (the matches page joins job_postings);
+-- role that bypasses RLS. Invited web users (those with a users row) may read them (the Inbox joins job_postings);
+-- any other Google account that signs in reads nothing;
 -- anon gets nothing and no web role can write. Without this, Supabase's default grants expose them
 -- to writes through the public anon key.
 ALTER TABLE companies ENABLE ROW LEVEL SECURITY;
@@ -411,12 +412,12 @@ ALTER TABLE workday_pod_backoff ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "companies_select_authenticated" ON companies;
 CREATE POLICY "companies_select_authenticated" ON companies
     FOR SELECT TO authenticated
-    USING (true);
+    USING (EXISTS (SELECT 1 FROM users WHERE auth_user_id = auth.uid()));
 
 DROP POLICY IF EXISTS "job_postings_select_authenticated" ON job_postings;
 CREATE POLICY "job_postings_select_authenticated" ON job_postings
     FOR SELECT TO authenticated
-    USING (true);
+    USING (EXISTS (SELECT 1 FROM users WHERE auth_user_id = auth.uid()));
 
 -- Grants. Each statement runs on its own: one the applier lacks the right to run is skipped with a WARNING and
 -- the rest still apply (a single exception handler around the whole block used to skip every later statement

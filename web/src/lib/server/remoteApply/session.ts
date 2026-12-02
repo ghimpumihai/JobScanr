@@ -7,10 +7,11 @@ import { chromium, type Browser, type Page } from 'playwright-core';
 import { MAX_CV_SIZE } from '$lib/cvFile';
 import { safeHttpUrl } from '$lib/safeUrl';
 import { captchaVisible, isConfirmation } from './detect';
-import { fillPage, normalizeQuestion, type FillPlan, type FillProfile } from './fill';
+import { fillPage, LeftFormError, normalizeQuestion, type FillPlan, type FillProfile } from './fill';
 import { getProvider, isSignedSession, SESSION_SECONDS, signSession, type Connection, type RemoteProvider } from './provider';
 
 export const DAILY_CAP = 5;
+const LEFT_ATS = 'The form moved to another site, so nothing more was filled. Use the Apply link instead.';
 // Only the ATS-hosted form pages, so the remote browser is never sent anywhere else.
 const FORM_HOSTS: Record<string, string> = {
   greenhouse: 'job-boards.greenhouse.io',
@@ -237,7 +238,7 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
     if (!onFormHost(page.url(), platform)) {
       await provider.release(providerId).catch(() => {});
       await finish('error', { error: 'left_ats' });
-      throw new RemoteError(502, 'The form moved to another site, so nothing was filled. Use the Apply link instead.');
+      throw new RemoteError(502, LEFT_ATS);
     }
     const result = await deps.fill(page, plan, profile, cv);
     const captcha = await deps.captchaVisible(page);
@@ -269,6 +270,12 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
     return { sessionId: row.id, liveViewUrl, leftForUser: [...listed, ...required], filled: result.labels, drafts };
   } catch (e) {
     if (e instanceof RemoteError) throw e;
+    if (e instanceof LeftFormError) {
+      // The page navigated off the form mid-fill (fillPage stopped before its next write).
+      if (providerId) await provider.release(providerId).catch(() => {});
+      await finish('error', { error: 'left_ats' });
+      throw new RemoteError(502, LEFT_ATS);
+    }
     const quota = (e as { status?: number })?.status === 429; // a free plan's daily or monthly minutes are used up
     console.error('Remote fill failed:', quota ? 'quota' : errorName(e));
     if (providerId) await provider.release(providerId).catch(() => {});
