@@ -437,6 +437,14 @@
             </div>
           {:else if desc?.id === sel.id && desc.state === 'missing'}
             <div class="missing" role="status">
+              <!-- Descriptions are never stored, so show what the scan did keep about the role. -->
+              <dl class="facts">
+                <div><dt>Company</dt><dd>{sel.company_name}</dd></div>
+                {#if sel.location}<div><dt>Location</dt><dd>{sel.location}</dd></div>{/if}
+                <div><dt>Pay</dt><dd>{sel.compensation || 'Not listed'}</dd></div>
+                <div><dt>Board</dt><dd>{PLATFORMS[sel.ats_platform] ?? sel.ats_platform}</dd></div>
+                <div><dt>Found</dt><dd>{fmt(sel.added_at, { day: 'numeric', month: 'short', year: 'numeric' })}</dd></div>
+              </dl>
               <p>We couldn’t load the description from {companyPossessive(sel.company_name)} site just now. You can read it there instead.</p>
               <div style="display: flex; gap: 10px; flex-wrap: wrap">
                 <button class="btn" type="button" onclick={() => descTry++}>Try again</button>
@@ -450,6 +458,7 @@
           {/if}
         </section>
 
+        <div class="apply-col">
         {#if sel.status === 'manual_apply'}
           <section style="display: flex; flex-direction: column; gap: 10px">
             <h3 class="step">1 · Open the posting</h3>
@@ -512,6 +521,7 @@
             View the posting on {companyPossessive(sel.company_name)} site
           </a>
         {/if}
+        </div>
       </div>
       <div class="actions">
         {#if sel.status === 'manual_apply' || sel.status === 'stale_closed'}

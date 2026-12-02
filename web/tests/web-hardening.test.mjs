@@ -58,7 +58,7 @@ test('hook: the old GET /?logout=true no longer exists, and responses carry secu
   assert.equal(res.status, 200); // no redirect, no mask cookie
   assert.equal(ev.cookies.get('jobscanr_logged_out'), undefined);
   assert.equal(ev._headers['x-frame-options'], 'DENY');
-  assert.equal(ev._headers['content-security-policy'], "frame-ancestors 'none'");
+  assert.equal(ev._headers['content-security-policy'], undefined); // pages get Kit's CSP; this one would replace it
   assert.equal(ev._headers['x-content-type-options'], 'nosniff');
   assert.equal(ev._headers['strict-transport-security'], undefined); // http: local dev
   const secure = event('/login', { routeId: '/(auth)/login', protocol: 'https:' });
@@ -73,4 +73,26 @@ test('cookies: Secure follows the real protocol, so http://127.0.0.1 keeps the d
     assert.equal(flagCookie(new URL(u)).secure, secure, u);
   }
   assert.equal(sessionCookie(new URL('https://app.example/')).httpOnly, true);
+});
+
+test('auth callback: a Google account without a users row is signed out and told it has no access', async () => {
+  const { GET } = await vite.ssrLoadModule('/src/routes/(auth)/auth/callback/+server.ts');
+  const run = async (row, rowError = null) => {
+    let signedOut = 0;
+    const query = { select: () => query, eq: () => query, maybeSingle: async () => ({ data: row, error: rowError }) };
+    const supabase = {
+      auth: { exchangeCodeForSession: async () => ({ data: { user: { id: 'u-1' } }, error: null }), signOut: async () => void signedOut++ },
+      from: () => query
+    };
+    const url = new URL('https://app.example/auth/callback?code=c&next=/settings');
+    const err = await GET({ url, locals: { supabase }, cookies: { delete: () => {} } }).catch((e) => e);
+    return { location: err.location, signedOut };
+  };
+  assert.deepEqual(await run({ id: 1 }), { location: '/settings', signedOut: 0 });
+  const stranger = await run(null);
+  assert.match(stranger.location, /no JobScanr access/);
+  assert.equal(stranger.signedOut, 1);
+  const unknown = await run(null, { message: 'network' }); // could not check: refused too, as a plain failure
+  assert.match(unknown.location, /sign-in failed/);
+  assert.equal(unknown.signedOut, 1);
 });

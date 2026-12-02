@@ -788,3 +788,24 @@ test('redraft: a CV over 2 MB is refused before it is parsed, and the slot is gi
   assert.equal(parsed, 0);
   assert.equal(r.groq.length, 0);
 });
+
+test('start: a form that leaves the ATS mid-fill ends the session as left_ats', async () => {
+  const { LeftFormError } = await vite.ssrLoadModule('/src/lib/server/remoteApply/fill.ts');
+  deps.fill = async () => {
+    throw new LeftFormError();
+  };
+  const sb = fakeSb();
+  await assert.rejects(startSession(sb, 'uid-1', 55), (e) => e.status === 502 && /moved to another site/.test(e.message));
+  assert.deepEqual(world.released, ['bb-1']);
+  assert.deepEqual(updates(sb).at(-1).values, { status: 'error', ended_at: NOW.toISOString(), error: 'left_ats' });
+});
+
+test('redraft: nothing is typed once the live view has left the ATS form', async () => {
+  world = fakeWorld({ pageUrl: 'https://acme.example/thanks' });
+  const r = fakeRedraft();
+  const sb = fakeSb({ user: DRAFTER, plan: redraftPlan(), row: sessionRow(501) });
+  const result = await actions.remoteRedraft({ request: redraftForm({ id: '501', label: 'Question 4?', note: '' }), locals: { user: { id: 'uid-1' }, supabase: sb } });
+  assert.equal(result.status, 409);
+  assert.match(result.data.error, /no longer open/);
+  assert.deepEqual(r.typed, []);
+});

@@ -40,14 +40,14 @@ const DONE: Record<string, string> = {
 const DEMO_RESULT = { success: true, message: 'Demo mode: nothing is stored.', undo: null };
 
 const DEMO_PROFILE = {
-  full_name: 'Stefan Ghimpu',
-  email: 'stefan@example.com',
+  full_name: 'Alex Morgan',
+  email: 'alex@example.com',
   phone: '+40 700 000 000',
   location: 'Bucharest, Romania',
   linkedin: 'https://linkedin.com/in/example',
   github: 'https://github.com/example',
   portfolio: '',
-  resume_filename: 'stefan_ghimpu_cv_2026.pdf'
+  resume_filename: 'alex_morgan_cv_2026.pdf'
 };
 const DEMO_FILTERS = { levels: ['junior', 'graduate', 'new grad', 'intern'], titles: ['Backend', 'Software Engineer'], locations: ['London', 'Dublin', 'Remote'] };
 

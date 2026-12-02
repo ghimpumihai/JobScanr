@@ -9,13 +9,13 @@ import { DEGREES, EEO_FIELDS, PREFER_NOT } from '$lib/eeo';
 
 const MOCK_PROFILE: UserProfile = {
   id: 1,
-  email: 'stefan@example.com',
-  full_name: 'Stefan Ghimpu',
+  email: 'alex@example.com',
+  full_name: 'Alex Morgan',
   phone: '+40 700 000 000',
   location: 'Bucharest, Romania',
   linkedin: 'https://linkedin.com/in/example',
   github: 'https://github.com/example',
-  resume_filename: 'stefan_ghimpu_cv_2026.pdf',
+  resume_filename: 'alex_morgan_cv_2026.pdf',
   resume_size_kb: 142,
   resume_uploaded_at: 'Oct 12, 2026',
   resume_uploaded_at_raw: '2026-10-12T09:00:00+00:00',
@@ -472,6 +472,6 @@ export const actions: Actions = {
     const { data: rows, error: writeError } = await locals.supabase.from('user_answers').delete().eq('id', id).select('id');
     if (writeError) return writeFailure(writeError, 'Could not delete the question. Please try again.');
     if (!rows?.length) return fail(404, { error: 'That question no longer exists.' });
-    return { success: true, message: 'Cleared. It comes back if a form asks it again.' };
+    return { success: true, message: 'Question deleted. It comes back if a form asks it again.' };
   }
 };

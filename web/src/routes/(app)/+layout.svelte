@@ -52,7 +52,7 @@
     </div>
     <button class="acct-mini" type="button" aria-label="{initials}, account menu: {label}" aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>{initials}</button>
     <div class="nav-foot">
-      <div class="scan"><b>Scanned {data.scan.last}, 06:00 UTC</b><span>Next scan {data.scan.next}, 06:00 UTC</span></div>
+      <div class="scan"><b>Scans daily, 06:00 UTC</b><span>Next scan {data.scan.next}, 06:00 UTC</span></div>
       {#if menuOpen}
         <div class="menu" role="menu" aria-label="Account">{@render signOut()}</div>
       {/if}

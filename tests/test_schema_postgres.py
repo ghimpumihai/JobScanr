@@ -144,6 +144,16 @@ def test_web_users_cannot_write_the_shared_catalog(db):
         run_as(conn, ids["a_auth"], "UPDATE job_postings SET title = 'x' WHERE id = %s", (ids["job"],))
 
 
+def test_only_invited_users_can_read_the_shared_catalog(db):
+    conn, ids = db
+    stranger = uuid.uuid4()  # signed in with Google, but has no users row
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO auth.users (id, email) VALUES (%s, %s)", (stranger, f"{stranger}@example.com"))
+    for table in ("companies", "job_postings"):
+        assert run_as(conn, ids["a_auth"], f"SELECT id FROM {table}") >= 1
+        assert run_as(conn, stranger, f"SELECT id FROM {table}") == 0
+
+
 def test_touch_seen_jobs_refreshes_last_seen_at(db, monkeypatch):
     conn, ids = db
     with conn.cursor() as cur:
