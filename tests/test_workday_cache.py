@@ -202,6 +202,12 @@ def test_clean_filters_keeps_only_lists_of_strings():
     assert sn._clean_filters(raw) == {"titles": ["dev"]}
 
 
+def test_clean_filters_empty_required_lists_fall_back_to_defaults():
+    # Settings saves [] for untouched fields; an empty titles/levels/locations list would match nothing.
+    raw = {"titles": [], "levels": [], "locations": [], "excluded_title_keywords": []}
+    assert sn._clean_filters(raw) == {"excluded_title_keywords": []}
+
+
 def test_clean_filters_drops_user_regexes_and_oversized_lists():
     # A tenant's backtracking pattern would stall the one shared matching run for every user.
     assert sn._clean_filters({"excluded_description_patterns": ["(z|z)*#"], "titles": ["dev"]}) == {"titles": ["dev"]}
