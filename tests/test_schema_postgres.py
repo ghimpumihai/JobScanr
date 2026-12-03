@@ -144,7 +144,7 @@ def test_web_users_cannot_write_the_shared_catalog(db):
         run_as(conn, ids["a_auth"], "UPDATE job_postings SET title = 'x' WHERE id = %s", (ids["job"],))
 
 
-def test_only_invited_users_can_read_the_shared_catalog(db):
+def test_only_accounts_with_a_users_row_can_read_the_shared_catalog(db):
     conn, ids = db
     stranger = uuid.uuid4()  # signed in with Google, but has no users row
     with conn.cursor() as cur:
@@ -152,6 +152,23 @@ def test_only_invited_users_can_read_the_shared_catalog(db):
     for table in ("companies", "job_postings"):
         assert run_as(conn, ids["a_auth"], f"SELECT id FROM {table}") >= 1
         assert run_as(conn, stranger, f"SELECT id FROM {table}") == 0
+
+
+def test_any_signed_in_account_gets_its_own_users_row(db):
+    conn, _ = db
+    newcomer = uuid.uuid4()  # signed in with Google for the first time
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO auth.users (id, email) VALUES (%s, %s)", (newcomer, f"{newcomer}@example.com"))
+    with conn.cursor() as cur, conn.transaction():
+        cur.execute("SET LOCAL ROLE authenticated")
+        cur.execute("SELECT set_config('request.jwt.claim.sub', %s, true)", (str(newcomer),))
+        cur.execute("SELECT ensure_user_row()")
+        cur.execute("SELECT ensure_user_row()")  # every sign-in calls it
+        cur.execute("SELECT auth_user_id, email FROM users")  # RLS: only their own row is visible
+        assert cur.fetchall() == [(newcomer, f"{newcomer}@example.com")]
+        cur.execute("SELECT count(*) FROM job_postings")
+        assert cur.fetchone()[0] >= 1
+        raise psycopg.Rollback()
 
 
 def test_touch_seen_jobs_refreshes_last_seen_at(db, monkeypatch):

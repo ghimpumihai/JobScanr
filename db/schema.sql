@@ -391,6 +391,28 @@ BEGIN
     END IF;
 END $$;
 
+-- Open sign-up: the auth callback calls this on every sign-in, so any Google account gets a users row with the
+-- default profile. Definer, because web users have no INSERT on users; it only ever creates the caller's own row.
+CREATE OR REPLACE FUNCTION ensure_user_row()
+RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+    INSERT INTO public.users (auth_user_id, email, profile_filters, screening_defaults, gdpr_consent_at)
+    SELECT a.id, a.email, '{}'::jsonb, '{}'::jsonb, NOW()
+    FROM auth.users a
+    WHERE a.id = auth.uid() AND a.email IS NOT NULL
+    ON CONFLICT DO NOTHING;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION ensure_user_row() FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+        GRANT EXECUTE ON FUNCTION ensure_user_row() TO authenticated;
+    END IF;
+END $$;
+
 DROP TRIGGER IF EXISTS trg_log_user_application_change ON applications;
 CREATE TRIGGER trg_log_user_application_change
     AFTER UPDATE ON applications
@@ -399,8 +421,8 @@ CREATE TRIGGER trg_log_user_application_change
     EXECUTE FUNCTION log_user_application_change();
 
 -- Shared catalog tables (companies, job_postings): written only by the backend, which connects with a
--- role that bypasses RLS. Invited web users (those with a users row) may read them (the Inbox joins job_postings);
--- any other Google account that signs in reads nothing;
+-- role that bypasses RLS. Web users with a users row (made at sign-in by ensure_user_row) may read them (the Inbox
+-- joins job_postings); an account without one reads nothing;
 -- anon gets nothing and no web role can write. Without this, Supabase's default grants expose them
 -- to writes through the public anon key.
 ALTER TABLE companies ENABLE ROW LEVEL SECURITY;
