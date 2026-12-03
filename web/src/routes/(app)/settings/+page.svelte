@@ -4,6 +4,7 @@
   import { beforeNavigate, goto, invalidateAll } from '$app/navigation';
   import { page } from '$app/state';
   import { DEGREES, EEO_FIELDS } from '$lib/eeo';
+  import Select from '$lib/components/Select.svelte';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
@@ -296,14 +297,10 @@
                 <label class="field">Years of experience<input class="input" name="yearsExperience" type="number" min="0" max="50" value={profile?.years_experience ?? ''} /></label>
                 <label class="field">Notice period (days)<input class="input" name="noticePeriodDays" type="number" min="0" max="365" value={profile?.notice_period_days ?? ''} /></label>
                 <label class="field">Allowed to work in your target countries?
-                  <select class="input select" name="workAuth" value={profile?.work_authorization ?? ''}>
-                    <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
-                  </select>
+                  <Select name="workAuth" value={profile?.work_authorization ?? ''} options={[{ value: '', label: 'Not set' }, { value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }]} />
                 </label>
                 <label class="field">Need visa sponsorship, now or later?
-                  <select class="input select" name="requiresSponsorship" value={profile?.requires_sponsorship ?? ''}>
-                    <option value="">Not set</option><option value="no">No</option><option value="yes">Yes</option>
-                  </select>
+                  <Select name="requiresSponsorship" value={profile?.requires_sponsorship ?? ''} options={[{ value: '', label: 'Not set' }, { value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }]} />
                 </label>
               </div>
             </div>
@@ -313,10 +310,7 @@
               <div class="two">
                 <label class="field">School or university<input class="input" name="school" maxlength="120" value={profile?.education?.school ?? ''} /></label>
                 <label class="field">Degree
-                  <select class="input select" name="degree" value={profile?.education?.degree ?? ''}>
-                    <option value="">Not set</option>
-                    {#each DEGREES as d (d.value)}<option value={d.value}>{d.label}</option>{/each}
-                  </select>
+                  <Select name="degree" value={profile?.education?.degree ?? ''} options={[{ value: '', label: 'Not set' }, ...DEGREES]} />
                 </label>
                 <label class="field">Field of study<input class="input" name="fieldOfStudy" maxlength="120" value={profile?.education?.field_of_study ?? ''} /></label>
                 <label class="field">Graduation year<input class="input" name="graduationYear" type="number" min="1950" max="2100" value={profile?.education?.graduation_year ?? ''} /></label>
@@ -337,9 +331,7 @@
             <div class="two" style="margin-top: 20px">
               {#each Object.entries(EEO_FIELDS) as [key, options] (key)}
                 <label class="field">{EEO_LABELS[key as keyof typeof EEO_FIELDS]}
-                  <select class="input select" name={key} bind:value={eeo[key]}>
-                    {#each options as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
-                  </select>
+                  <Select name={key} bind:value={eeo[key]} {options} />
                 </label>
               {/each}
             </div>
