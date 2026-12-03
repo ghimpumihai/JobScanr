@@ -44,6 +44,7 @@
     veteran: profile?.eeo?.veteran ?? 'prefer_not',
     disability: profile?.eeo?.disability ?? 'prefer_not'
   });
+  const defaultsShown = $derived(data.profile?.defaults_shown ?? []);
   const openAnswers = $derived((data.answers ?? []).filter((a) => !a.answer?.trim()).length);
   const savedMode = $derived(data.profile?.auto_apply_mode === 'disabled' ? 'disabled' : 'approval_required');
 
@@ -208,6 +209,7 @@
             <input type="hidden" name="excludedKeywords" value={JSON.stringify(skips)} />
             <div class="block">
               <span class="lbl">Seniority</span>
+              {#if defaultsShown.includes('levels')}<p class="help">Showing our defaults because you haven’t set your own. Edit them and save to make them yours.</p>{/if}
               <div class="pills">
                 {#each ALL_SENIORITY_LEVELS as level (level)}
                   <button
@@ -221,12 +223,14 @@
             </div>
             <div class="block">
               <label class="lbl" for="loc">Locations</label>
+              {#if defaultsShown.includes('locations')}<p class="help">Showing our defaults because you haven’t set your own. Edit them and save to make them yours.</p>{/if}
               {@render tagList(locations, (v) => ((locations = locations.filter((x) => x !== v)), (dirty = true)))}
               {@render adder('loc', 'loc', 'Add a city, e.g. Zurich', () => (locations = addTo(locations, 'loc')))}
             </div>
             <div class="block">
               <label class="lbl" for="kw">Titles to look for</label>
               <p class="help">Roles whose titles contain these come first.</p>
+              {#if defaultsShown.includes('titles')}<p class="help">Showing our defaults because you haven’t set your own. Edit them and save to make them yours.</p>{/if}
               {@render tagList(titles, (v) => ((titles = titles.filter((x) => x !== v)), (dirty = true)))}
               {@render adder('kw', 'kw', 'e.g. Python, Go', () => (titles = addTo(titles, 'kw')))}
             </div>

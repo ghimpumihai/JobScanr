@@ -86,6 +86,8 @@ export interface UserProfile {
   seniority_levels: string[];
   preferred_locations: string[];
   target_keywords?: string[];
+  /** profile_filters keys with nothing saved, shown with the profile.json defaults the matcher uses. */
+  defaults_shown?: string[];
   excluded_keywords: string[];
   work_authorization: string;
   auto_apply_mode: AutoApplyMode;

@@ -6,6 +6,10 @@ import { checkCvFile } from '$lib/cvFile';
 import { safeHttpUrl } from '$lib/safeUrl';
 import { isEnabled } from '$lib/server/remoteApply/session';
 import { DEGREES, EEO_FIELDS, PREFER_NOT } from '$lib/eeo';
+import DEFAULTS from '../../../../../profile.json';
+
+// The matcher falls back to profile.json for an empty list, so show those defaults rather than an empty field.
+const DEFAULTED = ['levels', 'locations', 'titles'] as const;
 
 const MOCK_PROFILE: UserProfile = {
   id: 1,
@@ -161,6 +165,9 @@ export const load: PageServerLoad = async ({ locals }) => {
     }
 
     const urls = data.resume_data?.urls ?? {};
+    const stored = data.profile_filters ?? {};
+    const defaultsShown = DEFAULTED.filter((k) => !stored[k]?.length);
+    const filters = { ...stored, ...Object.fromEntries(defaultsShown.map((k) => [k, DEFAULTS[k]])) };
     const liveProfile: UserProfile = {
       id: data.id,
       email: data.email,
@@ -177,11 +184,12 @@ export const load: PageServerLoad = async ({ locals }) => {
       resume_uploaded_at_raw: data.resume_uploaded_at ?? undefined,
       resume_confirmed_at: data.resume_confirmed_at ?? undefined,
       seniority_levels: Object.keys(LEVEL_TOKENS).filter((label) =>
-        LEVEL_TOKENS[label].some((t) => (data.profile_filters?.levels ?? []).includes(t))
+        LEVEL_TOKENS[label].some((t) => filters.levels.includes(t))
       ),
-      preferred_locations: data.profile_filters?.locations ?? [],
+      preferred_locations: filters.locations,
       // The matcher reads `titles`; this is the same list.
-      target_keywords: data.profile_filters?.titles ?? [],
+      target_keywords: filters.titles,
+      defaults_shown: defaultsShown,
       excluded_keywords: data.profile_filters?.excluded_title_keywords ?? [],
       work_authorization: boolLabel(data.screening_defaults?.work_authorization),
       requires_sponsorship: boolLabel(data.screening_defaults?.requires_sponsorship),

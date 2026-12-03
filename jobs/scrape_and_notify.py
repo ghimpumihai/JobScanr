@@ -467,13 +467,16 @@ def _facet_countries(active_users: list[dict], profile: dict) -> set[str] | None
 MAX_FILTER_ITEMS, MAX_FILTER_ITEM_LEN = 50, 60  # same limits as web/src/routes/(app)/settings/+page.server.ts
 # Regexes come from profile.json only: a tenant's pattern can backtrack forever and stall the shared run.
 OPERATOR_ONLY_FILTERS = {"excluded_description_patterns"}
+# An empty list here matches no job at all; Settings saves [] for fields a new user never filled in.
+REQUIRED_FILTERS = {"titles", "levels", "locations"}
 
 
 def _clean_filters(filters: object) -> dict:
     """profile_filters is user-writable JSON: keep only short lists of short strings, so one bad row can't crash
     or stall everyone's run.
 
-    Every other key (wrong type, oversized, or an operator-only regex list) is dropped and falls back to the default profile.
+    Every other key (wrong type, oversized, an operator-only regex list, or an empty required list) is dropped and
+    falls back to the default profile.
     """
     if not isinstance(filters, dict):
         return {}
@@ -482,6 +485,7 @@ def _clean_filters(filters: object) -> dict:
         for k, v in filters.items()
         if k not in OPERATOR_ONLY_FILTERS
         and isinstance(v, list)
+        and (v or k not in REQUIRED_FILTERS)
         and len(v) <= MAX_FILTER_ITEMS
         and all(isinstance(x, str) and len(x) <= MAX_FILTER_ITEM_LEN for x in v)
     }
