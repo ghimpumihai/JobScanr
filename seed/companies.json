@@ -8365,8 +8365,8 @@
   },
   {
     "company_name": "GetYourGuide",
-    "career_url": "https://job-boards.greenhouse.io/getyourguide",
-    "ats_platform": "greenhouse",
+    "career_url": "https://jobs.ashbyhq.com/getyourguide",
+    "ats_platform": "ashby",
     "ats_identifier": "getyourguide"
   },
   {
@@ -17266,12 +17266,6 @@
     "career_url": "https://shawinc.wd1.myworkdayjobs.com/External",
     "ats_platform": "workday",
     "ats_identifier": "shawinc|wd1|External"
-  },
-  {
-    "company_name": "SHEIN",
-    "career_url": "https://job-boards.greenhouse.io/shein",
-    "ats_platform": "greenhouse",
-    "ats_identifier": "shein"
   },
   {
     "company_name": "Shell",
