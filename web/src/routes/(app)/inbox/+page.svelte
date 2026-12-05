@@ -266,6 +266,21 @@
     await tick();
     consentTrigger?.focus();
   }
+  // Fetched, not a plain form POST: a refused consent (demo, no signing key) used to reload the Inbox with no message.
+  async function agreeConsent() {
+    if (!consentFor || busy) return;
+    busy = true;
+    try {
+      const result = await post('remoteConsent', { id: String(consentFor.id) });
+      if (result.type === 'redirect') return void (await goto(result.location));
+      await closeConsent();
+      showToast({ text: result.type === 'failure' ? String(result.data?.error ?? 'Fill it for me could not start.') : 'Fill it for me could not start.', error: true });
+    } catch {
+      showToast({ text: 'Fill it for me could not start. Check your connection and try again.', error: true });
+    } finally {
+      busy = false;
+    }
+  }
   function dialog(node: HTMLElement) {
     node.querySelector<HTMLElement>('button:not([disabled])')?.focus();
     const onKey = (e: KeyboardEvent) => {
@@ -599,10 +614,7 @@
       <span class="fills">{data.fillsLeft > 0 ? `${data.fillsLeft} of 5 fills left today` : 'No fills left today. They reset at midnight UTC.'}</span>
       <button class="btn" type="button" onclick={closeConsent}>Cancel</button>
       {#if data.fillsLeft > 0}
-        <form method="POST" action="?/remoteConsent" style="display: contents">
-          <input type="hidden" name="id" value={consentFor.id} />
-          <button class="btn btn-white" type="submit">I agree, start</button>
-        </form>
+        <button class="btn btn-white" type="button" disabled={busy} onclick={agreeConsent}>I agree, start</button>
       {:else}
         <button class="btn btn-white" type="button" disabled>I agree, start</button>
       {/if}
