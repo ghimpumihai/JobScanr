@@ -1,3 +1,5 @@
+import contextlib
+import smtplib
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -544,3 +546,120 @@ def test_digest_never_invents_a_confirmation_id_for_an_application_the_user_mark
         act = queries.get_user_recent_application_activity(1)
 
     assert act["submitted_today"][0]["confirmation"] == "marked as applied by you"  # was "APP-7"
+
+
+# ---------------------------------------------------------------------------
+# Recipient addresses never reach the (public) Actions log
+# ---------------------------------------------------------------------------
+
+SYNTHETIC_EMAIL = "leak-canary-7f3a@example.invalid"
+
+
+async def _run_digest(users, dry_run=False, **patches):
+    """Run the pipeline with one matching job and every DB call mocked; returns (exit code, mocks)."""
+    args = MagicMock(profile=None, dry_run=dry_run, failures_file=None, platforms=None, skip_platforms=None)
+    args.no_email = False
+    job = {
+        "id": 100,
+        "external_id": "e1",
+        "title": "Junior Software Engineer",
+        "company_id": 10,
+        "company_name": "Co",
+        "location": "Remote",
+        "ats_platform": "greenhouse",
+        "description": "Python",
+        "url": "https://x.test/1",
+    }
+    mocks = {
+        "asyncio.sleep": AsyncMock(),
+        "db.queries.get_all_companies": MagicMock(return_value=[{"id": 1, "name": "Co"}]),
+        "jobs.scrape_and_notify.scrape_all": AsyncMock(return_value=([job], [])),
+        "db.queries.get_workday_board_states": MagicMock(return_value={}),
+        "db.queries.get_workday_pod_backoff": MagicMock(return_value={}),
+        "db.queries.save_workday_board_states": MagicMock(),
+        "db.queries.save_workday_pod_backoff": MagicMock(),
+        "db.queries.get_active_users": MagicMock(return_value=users),
+        "db.queries.upsert_jobs": MagicMock(return_value=[]),
+        "db.queries.touch_seen_jobs": MagicMock(return_value=0),
+        "db.queries.delete_stale_jobs": MagicMock(return_value=0),
+        "db.queries.close_unlisted_applications": MagicMock(return_value=0),
+        "db.queries.upsert_user_matches": MagicMock(),
+        "db.queries.stage_user_applications": MagicMock(),
+        "db.queries.get_user_unnotified_matches": MagicMock(return_value=[{"id": 100}]),
+        "db.queries.get_user_recent_application_activity": MagicMock(return_value={}),
+        "db.queries.get_unnotified_jobs": MagicMock(return_value=[job]),
+        "db.queries.mark_notified": MagicMock(),
+        "db.queries.mark_user_matches_notified": MagicMock(),
+        "jobs.notify.email_configured": MagicMock(return_value=True),
+        **patches,
+    }
+    with contextlib.ExitStack() as stack:
+        for target, mock in mocks.items():
+            stack.enter_context(patch(target, mock))
+        return await scrape_and_notify.run_pipeline(args), mocks
+
+
+def _refused(addr):
+    """What smtplib raises for a rejected recipient: its text names the address."""
+    return smtplib.SMTPRecipientsRefused({addr: (550, f"5.1.1 <{addr}>: Recipient address rejected".encode())})
+
+
+PROFILE = {"titles": ["software engineer"], "levels": ["junior"], "locations": ["remote"]}
+
+
+@pytest.mark.anyio
+async def test_digest_logs_never_name_recipients_on_send_or_smtp_failure(caplog):
+    caplog.set_level("INFO")
+    users = [
+        {"id": 1, "email": SYNTHETIC_EMAIL, "profile_filters": PROFILE},
+        {"id": 2, "email": "ok-" + SYNTHETIC_EMAIL, "profile_filters": PROFILE},
+    ]
+
+    def send(user, unnotified, activity=None, boards=None):
+        if user["id"] == 1:
+            raise _refused(user["email"])
+        return "MSG"
+
+    code, mocks = await _run_digest(users, **{"jobs.notify.send_user_digest": MagicMock(side_effect=send)})
+
+    assert code == 0
+    assert SYNTHETIC_EMAIL not in caplog.text
+    assert "Digest failed for user 1 (SMTPRecipientsRefused)" in caplog.text
+    assert "Personalized digest sent to user 2 (1 new matches)" in caplog.text
+    assert "Digests sent: 1." in caplog.text
+    # The failed user's matches stay unnotified so the next run retries them.
+    mocks["db.queries.mark_user_matches_notified"].assert_called_once_with(2, [100])
+
+
+@pytest.mark.anyio
+async def test_dry_run_logs_match_counts_without_recipients(caplog):
+    caplog.set_level("INFO")
+    users = [{"id": 7, "email": SYNTHETIC_EMAIL, "profile_filters": PROFILE}]
+
+    code, _ = await _run_digest(users, dry_run=True)
+
+    assert code == 0
+    assert SYNTHETIC_EMAIL not in caplog.text
+    assert "[dry-run] User 7 matches 1 job(s)." in caplog.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("error", "category"),
+    [
+        (_refused(SYNTHETIC_EMAIL), "SMTPRecipientsRefused"),
+        (smtplib.SMTPDataError(554, f"rejected for <{SYNTHETIC_EMAIL}>".encode()), "SMTPDataError 554"),
+    ],
+)
+async def test_fallback_digest_failure_is_logged_safely_and_retried(caplog, error, category):
+    caplog.set_level("INFO")
+    send = MagicMock(side_effect=error)
+
+    # No DB users: the run falls back to the single DIGEST_EMAIL recipient.
+    code, mocks = await _run_digest([], **{"jobs.notify.send_email_digest": send})
+
+    assert code == 1  # the run still fails visibly, as the uncaught error made it before
+    send.assert_called_once()
+    assert SYNTHETIC_EMAIL not in caplog.text
+    assert f"Email digest failed ({category}); jobs stay unnotified" in caplog.text
+    mocks["db.queries.mark_notified"].assert_not_called()

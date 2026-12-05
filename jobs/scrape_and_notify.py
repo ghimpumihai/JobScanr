@@ -345,7 +345,7 @@ async def run_pipeline(args) -> int:
     if args.dry_run:
         for u in active_users:
             u_matches = user_match_map.get(u.get("id"), [])
-            logger.info("[dry-run] User %s matches %d job(s).", u.get("email"), len(u_matches))
+            logger.info("[dry-run] User %s matches %d job(s).", u.get("id"), len(u_matches))
         logger.info("[dry-run] no DB writes, no email.")
         return 0
 
@@ -414,25 +414,37 @@ async def run_pipeline(args) -> int:
                 unnotified = queries.get_user_unnotified_matches(uid)
                 activity = queries.get_user_recent_application_activity(uid)
                 msg_id = send_user_digest(u, unnotified, activity, boards=attempted)
-            except Exception:  # e.g. SMTP rejects one address; the remaining users must still get theirs
-                logger.exception("Digest failed for user %s; matches stay unnotified for the next run.", uid)
+            except Exception as e:  # e.g. SMTP rejects one address; the remaining users must still get theirs
+                logger.error(
+                    "Digest failed for user %s (%s); matches stay unnotified for the next run.", uid, _send_failure(e)
+                )
                 continue
             if msg_id:
                 sent_count += 1
                 if unnotified:
                     queries.mark_user_matches_notified(uid, [j["id"] for j in unnotified])
-                logger.info("Personalized digest sent to %s (%d new matches).", u.get("email"), len(unnotified))
+                logger.info("Personalized digest sent to user %s (%d new matches).", uid, len(unnotified))
         else:
             # Not just this run's new jobs: Workday runs store jobs with --no-email for this digest to send.
             pending = queries.get_unnotified_jobs()
             if pending:
-                send_email_digest(pending)
+                try:
+                    send_email_digest(pending)
+                except Exception as e:
+                    logger.error("Email digest failed (%s); jobs stay unnotified for the next run.", _send_failure(e))
+                    return 1
                 queries.mark_notified([j["id"] for j in pending])
                 sent_count += 1
                 logger.info("Email digest sent for %d jobs.", len(pending))
 
     logger.info("Notification stage finished. Digests sent: %d.", sent_count)
     return 0
+
+
+def _send_failure(e: Exception) -> str:
+    """Category of a failed send that is safe for public CI logs: SMTP error text names the recipient address."""
+    code = getattr(e, "smtp_code", None)
+    return f"{type(e).__name__} {code}" if code else type(e).__name__
 
 
 def _select_platforms(companies: list, only: str | None, skip: str | None) -> list:
