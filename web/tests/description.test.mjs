@@ -80,6 +80,66 @@ test('Workday: tenant|wdN|site builds the pod host; malformed identifiers call n
   }
 });
 
+// #181: the scraper stores jobPostingId as external_id but fetches details by the listing's externalPath slug. Values
+// follow tests/test_workday.py: externalPath 'job/Munich/Software-Engineer_0', jobPostingId 'JR1000', and the stored
+// URL is what WorkdayClient._public_url builds from them (optionally with the detail fixture's en-US prefix).
+const WD_IDENT = 'acme|wd5|Careers';
+const WD_ID = 'JR1000';
+const WD_DETAIL = 'https://acme.wd5.myworkdayjobs.com/wday/cxs/acme/Careers/job/';
+
+test('Workday: the slug in the stored careers URL picks the detail path, in one request to the identifier host', async () => {
+  for (const url of [
+    'https://acme.wd5.myworkdayjobs.com/Careers/job/Munich/Software-Engineer_0',
+    'https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Munich/Software-Engineer_0'
+  ]) {
+    const f = fakeFetch({ jobPostingInfo: { jobDescription: '<p>Role</p>' } });
+    const d = await fetchDescription('workday', WD_IDENT, WD_ID, f, url);
+    assert.equal(f.calls.length, 1, url);
+    assert.equal(f.calls[0].url, `${WD_DETAIL}Software-Engineer_0`, url);
+    assert.equal(f.calls[0].init.redirect, 'error');
+    assert.deepEqual(d.blocks, [{ p: 'Role' }]);
+  }
+});
+
+test('Workday: a missing, unrelated or differently shaped stored URL keeps the external ID request', async () => {
+  for (const url of [
+    undefined,
+    null,
+    '',
+    'not a url',
+    'https://example.invalid/Careers/job/Munich/Software-Engineer_0', // unrelated host
+    'https://other.wd5.myworkdayjobs.com/Careers/job/Munich/Software-Engineer_0', // another tenant
+    'https://acme.wd1.myworkdayjobs.com/Careers/job/Munich/Software-Engineer_0', // another pod
+    'http://acme.wd5.myworkdayjobs.com/Careers/job/Munich/Software-Engineer_0', // not https
+    'https://acme.wd5.myworkdayjobs.com/OtherSite/job/Munich/Software-Engineer_0', // another site, same tenant
+    'https://acme.wd5.myworkdayjobs.com/Careers/Munich/Software-Engineer_0', // no /job/
+    'https://acme.wd5.myworkdayjobs.com/Careers/job/', // nothing after /job/
+    'https://acme.wd5.myworkdayjobs.com/Careers/job/Munich/Software-Engineer_0/', // trailing slash
+    'https://acme.wd5.myworkdayjobs.com/en/Careers/job/Munich/Software-Engineer_0' // not a language-region prefix
+  ]) {
+    const f = fakeFetch({ jobPostingInfo: { jobDescription: '<p>Role</p>' } });
+    await fetchDescription('workday', WD_IDENT, WD_ID, f, url);
+    assert.equal(f.calls.length, 1, String(url));
+    assert.equal(f.calls[0].url, `${WD_DETAIL}${WD_ID}`, String(url));
+  }
+});
+
+test('Workday: a stored URL never rescues a malformed identifier or external ID', async () => {
+  const url = 'https://acme.wd5.myworkdayjobs.com/Careers/job/Munich/Software-Engineer_0';
+  for (const [ident, id] of [['acme|wdx|Careers', WD_ID], ['acme|wd5', WD_ID], [WD_IDENT, 'a/b']]) {
+    const f = fakeFetch({});
+    assert.equal(await fetchDescription('workday', ident, id, f, url), null, `${ident} ${id}`);
+    assert.equal(f.calls.length, 0);
+  }
+});
+
+test('other platforms ignore the stored URL', async () => {
+  const f = fakeFetch({ content: '<p>Hi</p>' });
+  await fetchDescription('greenhouse', 'acme', '123', f, 'https://acme.wd5.myworkdayjobs.com/Careers/job/Munich/Software-Engineer_0');
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].url, 'https://boards-api.greenhouse.io/v1/boards/acme/jobs/123');
+});
+
 test('identifiers that could change the host or path, and platforms without an endpoint, call nothing', async () => {
   for (const [platform, ident, id] of [
     ['greenhouse', 'acme', '12/../../x'],
