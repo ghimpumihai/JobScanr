@@ -19,11 +19,12 @@ from xml.etree import ElementTree
 import httpx
 from pypdf import PdfReader
 
+from jobs.groq_routing import DEFAULT_MODEL as DEFAULT_MODEL
+from jobs.groq_routing import GroqCooldowns, drafting_models
+
 logger = logging.getLogger(__name__)
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-# llama-3.3-70b-versatile was retired by Groq (404 on 2026-11-26); gpt-oss-120b is the default scripts/ai_fixer.py uses.
-DEFAULT_MODEL = "openai/gpt-oss-120b"
 MAX_CV_CHARS = 8000  # ~2k tokens
 MAX_JD_CHARS = 4000  # ~1k tokens; with the output, one request stays well under Groq's free-tier tokens per minute
 DEFAULT_MAX_CHARS = 1000  # Greenhouse's question schema gives no length limit; 1000 fits common ATS textareas
@@ -104,28 +105,40 @@ def _retry_after(resp: httpx.Response) -> float | None:
 
 
 async def _chat(
-    client: httpx.AsyncClient, messages: list[dict], *, api_key: str, model: str, max_tokens: int, temperature: float
+    client: httpx.AsyncClient,
+    messages: list[dict],
+    *,
+    api_key: str,
+    model: str,
+    max_tokens: int,
+    temperature: float,
+    cooldowns: GroqCooldowns | None = None,
+    allow_fallback: bool = True,
 ) -> tuple[str | None, str | None]:
     """(content, None) on success, else (None, "rate_limit_exceeded" | "llm_error"). Never raises for API errors.
 
-    Up to ATTEMPTS requests: 429, 5xx, timeouts and connection errors are retried after Retry-After (capped) or
-    2 s, then 4 s. Other 4xx and malformed responses are not retried.
+    Up to ATTEMPTS requests. Route only model-specific 429s; never shorten their cooldown.
+    Other retryable errors use the existing bounded backoff. Other 4xx and malformed responses are not retried.
     """
-    body = {
-        "model": model,
-        "temperature": temperature,
-        "max_tokens": max_tokens,  # includes gpt-oss reasoning tokens
-        # gpt-oss on default effort spent all 400 tokens reasoning and cut the answer (live test, 2026-11-26)
-        **({"reasoning_effort": "low"} if model.startswith("openai/gpt-oss") else {}),
-        "messages": messages,
-    }
+    cooldowns = cooldowns or GroqCooldowns()
+    models = drafting_models(model) if allow_fallback else (model,)
     headers = {"Authorization": f"Bearer {api_key}"}
     reason = "llm_error"
     for attempt in range(1, ATTEMPTS + 1):
+        chosen = next((candidate for candidate in models if cooldowns.available(candidate)), None)
+        if chosen is None:
+            return None, "rate_limit_exceeded"
+        body = {
+            "model": chosen,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            **({"reasoning_effort": "low"} if chosen.startswith("openai/gpt-oss") else {}),
+            "messages": messages,
+        }
         wait = 2.0 * attempt
         try:
             resp = await client.post(GROQ_URL, json=body, headers=headers, timeout=10.0)
-        except httpx.TransportError as exc:  # includes timeouts
+        except httpx.TransportError as exc:
             logger.warning("Groq attempt %d failed: %s", attempt, type(exc).__name__)
             reason = "llm_error"
         else:
@@ -136,10 +149,15 @@ async def _chat(
                     logger.warning("Groq: malformed response")
                     return None, "llm_error"
                 return (content, None) if isinstance(content, str) else (None, "llm_error")
-            logger.warning("Groq attempt %d failed: HTTP %d", attempt, resp.status_code)
-            if resp.status_code != 429 and resp.status_code < 500:
+            logger.warning("Groq model %s attempt %d failed: HTTP %d", chosen, attempt, resp.status_code)
+            if resp.status_code == 429:
+                reason = "rate_limit_exceeded"
+                if cooldowns.throttle(resp, chosen):
+                    continue
+                return None, reason
+            if resp.status_code < 500:
                 return None, "llm_error"
-            reason = "rate_limit_exceeded" if resp.status_code == 429 else "llm_error"
+            reason = "llm_error"
             retry_after = _retry_after(resp)
             if retry_after is not None:
                 wait = retry_after
@@ -162,6 +180,7 @@ async def draft_open_question_answer(
     *,
     api_key: str,
     model: str = DEFAULT_MODEL,
+    cooldowns: GroqCooldowns | None = None,
     max_words: int = 150,
     max_chars: int | None = DEFAULT_MAX_CHARS,
 ) -> tuple[str | None, str | None]:
@@ -180,7 +199,9 @@ async def draft_open_question_answer(
         },
     ]
     # 1000 leaves room for gpt-oss reasoning; a ~150-word answer needs ~250
-    content, reason = await _chat(client, messages, api_key=api_key, model=model, max_tokens=1000, temperature=0.3)
+    content, reason = await _chat(
+        client, messages, api_key=api_key, model=model, max_tokens=1000, temperature=0.3, cooldowns=cooldowns
+    )
     if content is None:
         return None, reason
     if content.strip("\"'`*.! \n").upper() == "SKIP":  # also "SKIP", **SKIP**, `SKIP`
@@ -190,7 +211,13 @@ async def draft_open_question_answer(
 
 
 async def match_saved_question(
-    client: httpx.AsyncClient, question: str, saved: list[str], *, api_key: str, model: str = DEFAULT_MODEL
+    client: httpx.AsyncClient,
+    question: str,
+    saved: list[str],
+    *,
+    api_key: str,
+    model: str = DEFAULT_MODEL,
+    cooldowns: GroqCooldowns | None = None,
 ) -> tuple[int | None, str | None]:
     """Index in `saved` of the question asking the same thing, or None. Only question texts are sent, never answers.
 
@@ -210,7 +237,16 @@ async def match_saved_question(
         },
     ]
     # 300: low-effort reasoning plus a number; a long saved list makes the model reason a little more
-    content, reason = await _chat(client, messages, api_key=api_key, model=model, max_tokens=300, temperature=0.0)
+    content, reason = await _chat(
+        client,
+        messages,
+        api_key=api_key,
+        model=model,
+        max_tokens=300,
+        temperature=0.0,
+        cooldowns=cooldowns,
+        allow_fallback=False,
+    )
     if content is None:
         return None, reason
     if re.match(r"\s*none\b", content, re.I):

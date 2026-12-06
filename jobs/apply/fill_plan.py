@@ -123,6 +123,8 @@ class Drafter:
         self.client = client
         self.api_key = os.environ.get("GROQ_API_KEY", "") if api_key is None else api_key
         self.model = model or os.environ.get("GROQ_MODEL") or llm_answers.DEFAULT_MODEL
+        self.cooldowns = llm_answers.GroqCooldowns()
+        self.matching_paused = False
         self.tripped = False  # set by the first question that fails: no more Groq calls this run
         self.calls_left = GROQ_CALLS_PER_RUN  # at 0, the rest waits for the next run (plans refresh daily)
         self.spent_by: dict[object, int] = {}  # Groq calls this run per user, capped at GROQ_CALLS_PER_USER
@@ -185,7 +187,13 @@ async def add_drafts(
             continue
         drafter.use_call(user.get("id"))
         draft, reason = await llm_answers.draft_open_question_answer(
-            drafter.client, entry["label"], job_description, cv_text, api_key=drafter.api_key, model=drafter.model
+            drafter.client,
+            entry["label"],
+            job_description,
+            cv_text,
+            api_key=drafter.api_key,
+            model=drafter.model,
+            cooldowns=drafter.cooldowns,
         )
         if draft:
             entry.update(draft=draft, draft_status="generated")
@@ -233,6 +241,8 @@ async def add_memory_links(
             continue
         if any(n["question_key"] == key for n in new):
             continue
+        if use_groq and saved and (drafter.matching_paused or not drafter.cooldowns.available(drafter.model)):
+            continue  # defer fuzzy lookup instead of using an unvetted model or creating a duplicate
         if use_groq and saved and not drafter.tripped:
             if not drafter.can_call(user_id):
                 continue  # matched on a later run; saving it now would add a duplicate the user must answer again
@@ -243,10 +253,14 @@ async def add_memory_links(
                 [s["question"] for s in saved],
                 api_key=drafter.api_key,
                 model=drafter.model,
+                cooldowns=drafter.cooldowns,
             )
             if index is not None:
                 entry.update(memory_id=saved[index]["id"], memory_match="similar")
                 continue
+            if reason == "rate_limit_exceeded":
+                drafter.matching_paused = True
+                continue  # drafting can still use the fallback; saved-answer matching stays on primary
             if reason:
                 drafter.tripped = True  # still saved as pending below
         if len(saved) + len(new) >= MEMORY_CAP:

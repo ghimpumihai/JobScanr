@@ -18,6 +18,7 @@ const { signSession, isSignedSession } = await vite.ssrLoadModule('/src/lib/serv
 const { consentToken, hasConsent } = await vite.ssrLoadModule('/src/lib/server/remoteApply/consent.ts');
 // The server only acts on provider session ids it signed (the column is user-writable).
 const signed = (row) => ({ ...row, provider_session_sig: signSession(row.id, row.provider, row.provider_session_id) });
+const { GroqCooldowns } = await vite.ssrLoadModule('/src/lib/server/remoteApply/groqRouting.ts');
 const { redraftDeps, PER_QUESTION, PER_SESSION } = await vite.ssrLoadModule('/src/lib/server/remoteApply/redraft.ts');
 
 const NOW = new Date('2026-11-24T10:00:00Z');
@@ -563,6 +564,7 @@ const COUNTRY = { key: 'id:country', label: 'Country', kind: 'search', value: ''
 
 function fakeRedraft({ answer = 'I led the payments migration at Acme. It cut checkout errors.', status = 200 } = {}) {
   const r = { groq: [], typed: [] };
+  redraftDeps.groqCooldowns = new GroqCooldowns();
   process.env.GROQ_API_KEY = 'gsk-test';
   redraftDeps.fetch = async (url, init) => {
     if (url.startsWith('https://boards-api.greenhouse.io/')) return Response.json({ content: '&lt;p&gt;We build payments &amp;amp; billing.&lt;/p&gt;' });

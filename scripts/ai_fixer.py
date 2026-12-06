@@ -14,6 +14,7 @@ import re
 import httpx
 
 from ats_identifiers import identifier_error
+from jobs.groq_routing import GroqCooldowns
 from scripts.validate_companies import (
     ALIASES,
     CHECKS,
@@ -166,6 +167,7 @@ UNSUPPORTED_ATS_KEYWORDS = [
     "jobvite",
 ]
 
+_groq_cooldowns = GroqCooldowns()
 GROQ_MODELS = [
     os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"),
     "qwen/qwen3.8-27b",
@@ -315,7 +317,9 @@ Respond ONLY with a JSON object matching this schema:
     }
 
     async with httpx.AsyncClient(timeout=20.0) as http_client:
-        for model in GROQ_MODELS:
+        for model in dict.fromkeys(GROQ_MODELS):
+            if not _groq_cooldowns.available(model):
+                continue
             payload = {
                 "model": model,
                 "messages": [
@@ -338,9 +342,14 @@ Respond ONLY with a JSON object matching this schema:
                     data = resp.json()
                     content = data["choices"][0]["message"]["content"]
                     return json.loads(content)
-                logger.warning(f"Groq model {model} returned HTTP {resp.status_code}: {resp.text[:100]}")
+                logger.warning("Groq model %s returned HTTP %d", model, resp.status_code)
+                if resp.status_code == 429:
+                    if not _groq_cooldowns.throttle(resp, model):
+                        return None
+                elif resp.status_code in (401, 403):
+                    return None
             except Exception as exc:
-                logger.warning(f"Groq request failed with model {model}: {exc}")
+                logger.warning("Groq request failed with model %s: %s", model, type(exc).__name__)
                 continue
 
     return None

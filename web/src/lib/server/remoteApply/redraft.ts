@@ -8,11 +8,12 @@ import { MAX_CV_SIZE } from '$lib/cvFile';
 import { fetchDescription } from '../description';
 import PROMPT from '../../../../../jobs/apply/draft_prompt.json';
 import { needsAnswer, planHints, typeAnswer, type FillPlan, type FormField } from './fill';
+import { DEFAULT_MODEL, draftingModels, GroqCooldowns } from './groqRouting';
 import { SESSION_SECONDS } from './provider';
 import { deps, firstPage, isEnabled, onFormHost, openSession, RemoteError } from './session';
 
 export const PER_QUESTION = 3;
-export const PER_SESSION = 10; // with DAILY_CAP sessions, at most 50 Groq calls per user per day
+export const PER_SESSION = 10; // with DAILY_CAP sessions, at most 50 redrafts per user per day
 export const MAX_NOTE = 500;
 // The same limits as jobs/apply/llm_answers.py.
 const MAX_CV_CHARS = 8000;
@@ -26,7 +27,8 @@ const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 export const redraftDeps = {
   fetch: (url: string, init?: RequestInit): Promise<Response> => fetch(url, init),
   cvText,
-  typeAnswer
+  typeAnswer,
+  groqCooldowns: new GroqCooldowns()
 };
 
 // shortcut: counts live in this server's memory, so a restart resets them and each server instance has its own;
@@ -93,30 +95,38 @@ async function jobDescription(platform: string, ident: string, externalId: strin
   }
 }
 
-/** One Groq chat call; RemoteError when it is not set up, busy, unreachable or gives no answer. */
+/** Same-account Groq chat, with a bounded fallback when one model is rate-limited. */
 export async function groq(
   messages: { role: string; content: string }[],
   { maxTokens = 1000, timeoutMs = 20_000 }: { maxTokens?: number; timeoutMs?: number } = {}
 ): Promise<string> {
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) throw new RemoteError(503, 'Redraft is not set up on this server.');
-  const model = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
-  let res: Response;
-  try {
-    res = await redraftDeps.fetch(GROQ_URL, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      // The same request as llm_answers.draft_open_question_answer: gpt-oss needs low effort to leave room to answer.
-      body: JSON.stringify({ model, temperature: 0.3, max_tokens: maxTokens, ...(model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {}), messages }),
-      signal: AbortSignal.timeout(timeoutMs)
-    });
-  } catch {
-    throw new RemoteError(502, 'Could not reach the drafting service. Try again.');
+  const signal = AbortSignal.timeout(timeoutMs);
+  const busy = () => new RemoteError(429, 'The drafting service is busy. Try again later.');
+  for (const model of draftingModels(process.env.GROQ_MODEL || DEFAULT_MODEL)) {
+    if (!redraftDeps.groqCooldowns.available(model)) continue;
+    let res: Response;
+    try {
+      res = await redraftDeps.fetch(GROQ_URL, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        // gpt-oss needs low effort to leave room to answer.
+        body: JSON.stringify({ model, temperature: 0.3, max_tokens: maxTokens, ...(model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {}), messages }),
+        signal
+      });
+    } catch {
+      throw new RemoteError(502, 'Could not reach the drafting service. Try again.');
+    }
+    if (res.status === 429) {
+      if (await redraftDeps.groqCooldowns.throttle(res, model)) continue;
+      throw busy();
+    }
+    const content = res.ok ? (await res.json().catch(() => null))?.choices?.[0]?.message?.content : null;
+    if (typeof content !== 'string') throw new RemoteError(502, 'The drafting service did not answer. Try again.');
+    return content;
   }
-  if (res.status === 429) throw new RemoteError(429, 'The drafting service is busy. Try again in a minute.');
-  const content = res.ok ? (await res.json().catch(() => null))?.choices?.[0]?.message?.content : null;
-  if (typeof content !== 'string') throw new RemoteError(502, 'The drafting service did not answer. Try again.');
-  return content;
+  throw busy();
 }
 
 export async function redraft(
