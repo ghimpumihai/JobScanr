@@ -1,8 +1,9 @@
 // Fill engine against local forms in a real headless Chromium, with every network request blocked (#129).
 // Synthetic forms shaped like each ATS for now; Task 3.4 adds saved copies of real apply pages to fixtures/apply/.
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
-import { after, before, test } from 'node:test';
+import { after, before, describe, it, test } from 'node:test';
 import { chromium } from 'playwright-core';
 import { createServer } from 'vite';
 
@@ -36,8 +37,17 @@ const TRAP = `<script>
   document.addEventListener('click', (e) => { if (e.target.closest('button,[type=submit]')) window.__submitted = true; }, true);
 </script>`;
 
+// #186: tests declared with parallelTest run two at a time, in one suite after the serial tests. Only tests that meet
+// all of these join: every page comes from open() (its own browser context, every request aborted); the page has no
+// timers, delayed routes or navigation and the test asserts no elapsed time; shared constants are only read. Their
+// pages are closed by t.after, so a failed assertion cannot leave a page running beside the next test.
+const PARALLEL = [];
+const parallelTest = (name, fn) => PARALLEL.push([name, fn]);
+const parallelScope = new AsyncLocalStorage(); // the running parallel test's context, for open()
+
 async function open(html) {
   const page = await browser.newPage();
+  parallelScope.getStore()?.after(() => (page.isClosed() ? undefined : page.close().catch(() => {})));
   await page.route('**', (route) => route.abort()); // nothing may leave the machine
   await page.setContent(html + TRAP);
   return page;
@@ -70,7 +80,7 @@ const GH_PLAN = {
   for_user: [{ name: 'question_4', label: 'Why Acme?', reason: 'open_ended' }]
 };
 
-test('Greenhouse-shaped form: planned answers by name, standard fields by label, CV attached, nothing submitted; Settings right-to-work defaults are not typed', async () => {
+parallelTest('Greenhouse-shaped form: planned answers by name, standard fields by label, CV attached, nothing submitted; Settings right-to-work defaults are not typed', async () => {
   const page = await open(GREENHOUSE);
   const result = await fillPage(page, GH_PLAN, PROFILE, CV);
   const value = (sel) => page.inputValue(sel);
@@ -92,7 +102,7 @@ test('Greenhouse-shaped form: planned answers by name, standard fields by label,
   await page.close();
 });
 
-test('LLM drafts go only into their own free-text field and are never submitted (#59)', async () => {
+parallelTest('LLM drafts go only into their own free-text field and are never submitted (#59)', async () => {
   const page = await open(`<form>
     <label for="question_4">Why Acme?</label><textarea id="question_4" name="question_4"></textarea>
     <label for="question_5">Tell us about a project</label><input id="question_5" name="question_5">
@@ -126,7 +136,7 @@ test('LLM drafts go only into their own free-text field and are never submitted 
   await page.close();
 });
 
-test('saved answers go only into their own field; dropdowns only on an option match, any case; salary only offered (answer memory)', async () => {
+parallelTest('saved answers go only into their own field; dropdowns only on an option match, any case; salary only offered (answer memory)', async () => {
   const page = await open(`<form>
     <label for="question_7">Salary expectations</label><input id="question_7" name="question_7">
     <label for="question_8">Willing to relocate?</label><select id="question_8" name="question_8"><option value="">--</option><option value="1">Yes</option><option value="0">No</option></select>
@@ -163,7 +173,7 @@ test('saved answers go only into their own field; dropdowns only on an option ma
   await page.close();
 });
 
-test('Lever-shaped form: single name field and URL fields, no plan', async () => {
+parallelTest('Lever-shaped form: single name field and URL fields, no plan', async () => {
   const page = await open(`<form>
     <label>Full name<input name="name"></label>
     <label>Email<input name="email" type="email"></label>
@@ -184,7 +194,7 @@ test('Lever-shaped form: single name field and URL fields, no plan', async () =>
   await page.close();
 });
 
-test('Ashby-shaped form: a combobox option is clicked, never a button', async () => {
+parallelTest('Ashby-shaped form: a combobox option is clicked, never a button', async () => {
   const page = await open(`<form>
     <label for="n">Name</label><input id="n" name="_systemfield_name">
     <label for="e">Email</label><input id="e" name="_systemfield_email">
@@ -241,7 +251,7 @@ test('a dropdown that takes more than 2 s to click is still filled (#137, Browse
 });
 
 // Labels from saved real forms that the first matcher got wrong (Task 3.4 audit, 2026-11-23).
-test('real-form labels: one field for first and last name, ethnicity is not a city, a different legal name and a major stay empty', async () => {
+parallelTest('real-form labels: one field for first and last name, ethnicity is not a city, a different legal name and a major stay empty', async () => {
   const page = await open(`<form>
     <label for="fl">First and Last Name</label><input id="fl" name="_systemfield_name">
     <label for="eth">Are you Hispanic/Latino?</label><input id="eth" name="hispanic_ethnicity" role="combobox">
@@ -314,7 +324,7 @@ test('a page that clears fields after the CV upload, or a moment later, still en
   await page.close();
 });
 
-test('a page with no recognisable fields fills nothing and reports the CV as unfilled', async () => {
+parallelTest('a page with no recognisable fields fills nothing and reports the CV as unfilled', async () => {
   const page = await open('<form><input name="q1"><button type="submit">Go</button></form>');
   const result = await fillPage(page, null, PROFILE, CV);
   assert.equal(result.filled, 0);
@@ -323,7 +333,7 @@ test('a page with no recognisable fields fills nothing and reports the CV as unf
   await page.close();
 });
 
-test('captchaVisible is false on a page without challenge frames', async () => {
+parallelTest('captchaVisible is false on a page without challenge frames', async () => {
   const page = await open(GREENHOUSE);
   assert.equal(await captchaVisible(page), false);
   await page.close();
@@ -340,7 +350,7 @@ test('isConfirmation: a confirmation URL counts; confirmation text only once the
 });
 
 // Review of PR #130: profile values must never go into an employer's own questions.
-test('profile values stay out of textareas, custom questions, and long or question labels', async () => {
+parallelTest('profile values stay out of textareas, custom questions, and long or question labels', async () => {
   const page = await open(`<form>
     <label for="e">Email</label><input id="e" type="email" name="email">
     <label for="w">Tell us about your website</label><textarea id="w" name="why"></textarea>
@@ -360,7 +370,7 @@ test('profile values stay out of textareas, custom questions, and long or questi
   await page.close();
 });
 
-test('a dropdown picks its own option even when a native select earlier on the page has the same text', async () => {
+parallelTest('a dropdown picks its own option even when a native select earlier on the page has the same text', async () => {
   const page = await open(`<form>
     <label for="eeo">Are you a veteran</label><select id="eeo"><option></option><option>Yes</option><option>No</option></select>
     <label for="q1">Willing to relocate</label><input id="q1" name="question_1" role="combobox" aria-controls="m1">
@@ -379,7 +389,7 @@ test('a dropdown picks its own option even when a native select earlier on the p
   await page.close();
 });
 
-test('fields re-rendered after the CV upload are found again and filled', async () => {
+parallelTest('fields re-rendered after the CV upload are found again and filled', async () => {
   const page = await open(`<form>
     <label for="r">Resume</label><input id="r" type="file" name="resume">
     <div id="box"><label for="n">Full name</label><input id="n" name="name"></div>
@@ -399,7 +409,7 @@ test('fields re-rendered after the CV upload are found again and filled', async 
 const FIXTURES = new URL('./fixtures/apply/', import.meta.url);
 const REQUIRED_EMPTY = JSON.parse(readFileSync(new URL('required-empty.json', FIXTURES), 'utf8'));
 for (const file of existsSync(FIXTURES) ? readdirSync(FIXTURES).filter((f) => f.endsWith('.html')) : []) {
-  test(`saved page ${file}: standard fields and CV fill, nothing submitted`, async () => {
+  parallelTest(`saved page ${file}: standard fields and CV fill, nothing submitted`, async () => {
     const page = await open(readFileSync(new URL(file, FIXTURES), 'utf8'));
     const result = await fillPage(page, null, PROFILE, CV);
     assert.ok(result.filled >= 3, `only ${result.filled} field(s) filled: ${result.unfilled.join(', ')}`);
@@ -411,7 +421,7 @@ for (const file of existsSync(FIXTURES) ? readdirSync(FIXTURES).filter((f) => f.
   });
 }
 
-test('saved Databricks form: required fields outside the question API are listed for the user, each once (#137)', async () => {
+parallelTest('saved Databricks form: required fields outside the question API are listed for the user, each once (#137)', async () => {
   const page = await open(readFileSync(new URL('greenhouse-6.html', FIXTURES), 'utf8'));
   const result = await fillPage(page, null, PROFILE, CV);
   for (const label of ['Country', 'School', 'Degree', 'End date month', 'End date year', 'Are you legally authorized to work in the country in which you are applying?']) {
@@ -423,7 +433,7 @@ test('saved Databricks form: required fields outside the question API are listed
   await page.close();
 });
 
-test('required-field check: chosen dropdowns, ticked groups and hidden inputs are not listed; empty ones are (#137)', async () => {
+parallelTest('required-field check: chosen dropdowns, ticked groups and hidden inputs are not listed; empty ones are (#137)', async () => {
   const page = await open(`<form>
     <label for="a">Picked</label><input id="a" role="combobox" aria-required="true" aria-describedby="a-live">
     <label for="b">Not picked</label><input id="b" role="combobox" aria-required="true" aria-describedby="b-placeholder"><div id="b-placeholder">Select...</div>
@@ -440,7 +450,7 @@ test('required-field check: chosen dropdowns, ticked groups and hidden inputs ar
   await page.close();
 });
 
-test('a planned multi-select answer ticks its own box of the group and never unticks another (#137)', async () => {
+parallelTest('a planned multi-select answer ticks its own box of the group and never unticks another (#137)', async () => {
   const group = (checked) => `<form><fieldset><legend>Select all that apply</legend>
     <input type="checkbox" id="o1" name="question_9[]" value="11" ${checked}><label for="o1">Citizen of Cuba</label>
     <input type="checkbox" id="o2" name="question_9[]" value="22"><label for="o2">None of the above</label></fieldset></form>`;
@@ -517,7 +527,7 @@ test('a school with no match is cleared and closed, so the Degree list below it 
   await page.close();
 });
 
-test('equal-opportunity selects: decline unless an answer is saved, the saved one by its label, labels only reported (#142)', async () => {
+parallelTest('equal-opportunity selects: decline unless an answer is saved, the saved one by its label, labels only reported (#142)', async () => {
   const page = await open(readFileSync(new URL('lever-4.html', FIXTURES), 'utf8'));
   const result = await fillPage(page, null, { eeo: { gender: 'woman', disability: 'prefer_not' } }, null);
   const shown = (name) => page.$eval(`select[name="${name}"]`, (s) => s.selectedOptions[0]?.textContent.trim());
@@ -551,7 +561,7 @@ test('Ashby education: a radio option mentioning school is not the School field;
   await page.close();
 });
 
-test('Ashby equal-opportunity radio groups: the saved answer or the decline option, never a guess (#142, live Talos form)', async () => {
+parallelTest('Ashby equal-opportunity radio groups: the saved answer or the decline option, never a guess (#142, live Talos form)', async () => {
   // Ashby's markup: a fieldset whose first label is the question, one hidden-styled radio + label per option.
   const group = (q, id, options) =>
     `<fieldset><label for="${id}">${q}</label>` +
@@ -589,7 +599,7 @@ test('eeoChoice and educationChoice never guess', () => {
   assert.equal(educationChoice(['University College London\nUnited Kingdom', 'University College London Qatar\nQatar'], ['University College London']), 0);
 });
 
-test('typeAnswer types into its own free-text field and re-runs the required check (redraft, #142)', async () => {
+parallelTest('typeAnswer types into its own free-text field and re-runs the required check (redraft, #142)', async () => {
   const page = await open(`<form>
     <label for="question_4">Why Acme?</label><textarea id="question_4" name="question_4" required>Old draft</textarea>
     <label for="question_5">Pick</label><select id="question_5" name="question_5" required><option value=""></option><option>A</option></select>
@@ -605,7 +615,7 @@ test('typeAnswer types into its own free-text field and re-runs the required che
   await page.close();
 });
 
-test('the submit trap itself catches a click on Submit', async () => {
+parallelTest('the submit trap itself catches a click on Submit', async () => {
   const page = await open(GREENHOUSE);
   await page.click('button');
   assert.equal(await page.evaluate(() => window.__submitted), true);
@@ -644,7 +654,7 @@ test('optionChoice: exact first, else one whole-word prefix; never two, never a 
   assert.equal(optionChoice([], 'A'), -1);
 });
 
-test('planned answers fill radio groups and prefix-named options; two candidates fill nothing (answer panel)', async () => {
+parallelTest('planned answers fill radio groups and prefix-named options; two candidates fill nothing (answer panel)', async () => {
   const page = await open(`<form>
     <fieldset><legend>Willing to relocate?</legend>
       <input type="radio" id="r1" name="question_1" value="a"><label for="r1">Yes, I am authorized</label>
@@ -666,7 +676,7 @@ test('planned answers fill radio groups and prefix-named options; two candidates
   await page.close();
 });
 
-test('readFields: one field per question with its kind, key, options and value; hints make a combobox a dropdown (answer panel)', async () => {
+parallelTest('readFields: one field per question with its kind, key, options and value; hints make a combobox a dropdown (answer panel)', async () => {
   const page = await open(`<form>
     <label for="t">Full name</label><input id="t" name="full" value="Jane" required>
     <label for="l">Why us?</label><textarea id="l" name="why"></textarea>
@@ -754,7 +764,7 @@ const PANEL_FORM = `<form>
   });
 </script>`;
 
-test('writeField: each kind takes the answer, and the field comes back as the form now holds it (answer panel)', async () => {
+parallelTest('writeField: each kind takes the answer, and the field comes back as the form now holds it (answer panel)', async () => {
   const page = await open(PANEL_FORM);
   assert.equal((await writeField(page, 'name:full', 'Jane Doe')).value, 'Jane Doe');
   assert.equal((await writeField(page, 'name:why', 'Because.')).value, 'Because.');
@@ -772,7 +782,7 @@ test('writeField: each kind takes the answer, and the field comes back as the fo
   await page.close();
 });
 
-test('writeField refuses unknown or shared keys, values that are not options, files and wrong shapes (answer panel)', async () => {
+parallelTest('writeField refuses unknown or shared keys, values that are not options, files and wrong shapes (answer panel)', async () => {
   const page = await open(PANEL_FORM + `<label for="d1">Dup</label><input id="d1" name="dup"><label for="d2">Dup</label><input id="d2" name="dup">`);
   assert.equal(await writeField(page, 'name:missing', 'x'), null);
   assert.equal(await writeField(page, 'label:dup', 'x'), null); // two fields, one key
@@ -810,7 +820,7 @@ test('writeField stops before its next write once the page has left the form (an
   await page.close();
 });
 
-test('writeField: a checkbox list touches only the boxes that change; a search pick types the query again (live check)', async () => {
+parallelTest('writeField: a checkbox list touches only the boxes that change; a search pick types the query again (live check)', async () => {
   const page = await open(PANEL_FORM + `<script>
     window.__changes = 0;
     document.querySelectorAll('[name="langs[]"]').forEach((b) => b.addEventListener('change', () => window.__changes++));
@@ -827,7 +837,7 @@ test('writeField: a checkbox list touches only the boxes that change; a search p
 });
 
 // fill-fact-answers, part C: rule fixes, no AI.
-test('Palantir (Lever): the university and intended graduation year dropdowns fill; high-school questions stay empty', async () => {
+parallelTest('Palantir (Lever): the university and intended graduation year dropdowns fill; high-school questions stay empty', async () => {
   const page = await open(readFileSync(new URL('lever-1.html', FIXTURES), 'utf8'));
   const profile = { ...PROFILE, education: { school: 'Aalto University', graduation_year: '2026' } };
   const result = await fillPage(page, null, profile, CV);
@@ -840,7 +850,7 @@ test('Palantir (Lever): the university and intended graduation year dropdowns fi
   await page.close();
 });
 
-test('a university not in the list leaves the question empty, never "Other" (Lever)', async () => {
+parallelTest('a university not in the list leaves the question empty, never "Other" (Lever)', async () => {
   const page = await open(readFileSync(new URL('lever-1.html', FIXTURES), 'utf8'));
   const result = await fillPage(page, null, { ...PROFILE, education: { school: 'University College London' } }, CV);
   assert.equal(result.fields.find((f) => f.label.startsWith('Which university'))?.value, '');
@@ -849,7 +859,7 @@ test('a university not in the list leaves the question empty, never "Other" (Lev
   await page.close();
 });
 
-test('a short "High School" field never takes the profile school or year; the real School field does', async () => {
+parallelTest('a short "High School" field never takes the profile school or year; the real School field does', async () => {
   const page = await open(`<form>
     <label for="hs">High School Name</label><input id="hs">
     <label for="hsy">Year of high school graduation</label><input id="hsy">
@@ -888,7 +898,7 @@ test('a location lookup searches the city and picks the one matching option, or 
   }
 });
 
-test('saved Cloudflare form: "Location (City)" is taken by the location rule, as a lookup (greenhouse-4)', async () => {
+parallelTest('saved Cloudflare form: "Location (City)" is taken by the location rule, as a lookup (greenhouse-4)', async () => {
   const page = await open(readFileSync(new URL('greenhouse-4.html', FIXTURES), 'utf8'));
   const result = await fillPage(page, null, PROFILE, CV);
   // Offline the lookup has no options to show, so it is attempted and reported for the user.
@@ -901,7 +911,7 @@ test('saved Cloudflare form: "Location (City)" is taken by the location rule, as
 // fill-fact-answers, FR-3: saved answers by the same question text, on every platform.
 const savedAnswers = (pairs) => new Map(pairs.map(([q, a]) => [normalizeQuestion(q), a]));
 
-test('Palantir (Lever, no plan): saved answers fill text, dropdown and radio questions; a non-option stays empty; sponsorship is left to check', async () => {
+parallelTest('Palantir (Lever, no plan): saved answers fill text, dropdown and radio questions; a non-option stays empty; sponsorship is left to check', async () => {
   const page = await open(readFileSync(new URL('lever-1.html', FIXTURES), 'utf8'));
   const saved = savedAnswers([
     ['Current location', 'London'],
@@ -927,7 +937,7 @@ test('Palantir (Lever, no plan): saved answers fill text, dropdown and radio que
   await page.close();
 });
 
-test('Ashby: a saved salary is never typed (the currency may differ), only offered to check', async () => {
+parallelTest('Ashby: a saved salary is never typed (the currency may differ), only offered to check', async () => {
   const label = 'What is your target annual salary (gross)?';
   const page = await open(readFileSync(new URL('ashby-1.html', FIXTURES), 'utf8'));
   const result = await fillPage(page, null, PROFILE, CV, savedAnswers([[label, '60000']]));
@@ -938,7 +948,7 @@ test('Ashby: a saved salary is never typed (the currency may differ), only offer
   await page.close();
 });
 
-test('Ashby: a saved answer that is not salary fills its question by the same text; text a number box refuses is left', async () => {
+parallelTest('Ashby: a saved answer that is not salary fills its question by the same text; text a number box refuses is left', async () => {
   const page = await open(`<form><label for="y">Years of professional experience</label><input id="y" name="years" type="number" required>
     <button type="submit">Submit</button></form>`);
   const result = await fillPage(page, null, {}, null, savedAnswers([['Years of professional experience', '3']]));
@@ -964,7 +974,7 @@ test('a saved answer to a search question picks that exact option; one the list 
   }
 });
 
-test('saved essay answers are offered to check, never typed (long text)', async () => {
+parallelTest('saved essay answers are offered to check, never typed (long text)', async () => {
   const page = await open(`<form><label for="t">Teach us something!</label><textarea id="t" name="teach" required></textarea>
     <button type="submit">Submit</button></form>`);
   const result = await fillPage(page, null, {}, null, savedAnswers([['Teach us something!', 'How B-trees split.']]));
@@ -974,7 +984,7 @@ test('saved essay answers are offered to check, never typed (long text)', async 
   await page.close();
 });
 
-test('saved answers never fill equal-opportunity, essay or already answered questions', async () => {
+parallelTest('saved answers never fill equal-opportunity, essay or already answered questions', async () => {
   const page = await open(`<form>
     <label for="g">Gender</label><select id="g" required><option value=""></option><option>Woman</option><option>Man</option></select>
     <label for="w">Why do you want to work here?</label><textarea id="w" name="question_1" required></textarea>
@@ -990,7 +1000,7 @@ test('saved answers never fill equal-opportunity, essay or already answered ques
   await page.close();
 });
 
-test('profileKeys lists the fields filled from the profile, and only those', async () => {
+parallelTest('profileKeys lists the fields filled from the profile, and only those', async () => {
   const page = await open(readFileSync(new URL('lever-1.html', FIXTURES), 'utf8'));
   const result = await fillPage(page, null, PROFILE, CV, savedAnswers([['Current location', 'London']]));
   const byKey = new Map(result.fields.map((f) => [f.key, f.label]));
@@ -1025,7 +1035,7 @@ const oldPlan = (currency) => ({
   for_user: [{ name: 'question_3', label: `Expected salary (${currency})`, reason: 'no_confident_answer' }]
 });
 
-test('two countries, the same sponsorship wording, an old plan with Settings answers: no right-to-work answer is typed or offered; safe prefill still is', async () => {
+parallelTest('two countries, the same sponsorship wording, an old plan with Settings answers: no right-to-work answer is typed or offered; safe prefill still is', async () => {
   for (const [country, currency] of [['Germany', 'EUR'], ['United States', 'USD']]) {
     const page = await open(posting(country, currency));
     const plan = oldPlan(currency);
@@ -1042,7 +1052,7 @@ test('two countries, the same sponsorship wording, an old plan with Settings ans
   }
 });
 
-test('saved answers to the same sponsorship, right-to-work and salary questions from another posting are only offered to check (drafting off)', async () => {
+parallelTest('saved answers to the same sponsorship, right-to-work and salary questions from another posting are only offered to check (drafting off)', async () => {
   const memory = [
     { id: 1, question_key: normalizeQuestion(SPONSOR), answer: 'No' }, // given on the German posting
     { id: 2, question_key: normalizeQuestion(AUTHORIZED), answer: 'Yes' },
@@ -1064,7 +1074,7 @@ test('saved answers to the same sponsorship, right-to-work and salary questions 
   await page.close();
 });
 
-test('old similar links: with drafting off never used, not even offered; with it on, salary and right-to-work ones are only offered', async () => {
+parallelTest('old similar links: with drafting off never used, not even offered; with it on, salary and right-to-work ones are only offered', async () => {
   const html = `<form>
     <label for="question_5">Expected salary (USD)</label><input id="question_5" name="question_5" required>
     <label for="question_6">Do you have the right to work in the United States?</label>
@@ -1113,7 +1123,7 @@ test('old similar links: with drafting off never used, not even offered; with it
   await page.close();
 });
 
-test('a profile value never goes into a short right-to-work field ("Visa city")', async () => {
+parallelTest('a profile value never goes into a short right-to-work field ("Visa city")', async () => {
   const page = await open(`<form><label for="v">Visa city</label><input id="v"><label for="c">City</label><input id="c">
     <button type="submit">Submit</button></form>`);
   await fillPage(page, null, { location: 'London, UK' }, null);
@@ -1124,7 +1134,7 @@ test('a profile value never goes into a short right-to-work field ("Visa city")'
 });
 
 // Review of revision 2: a cached plan keeps the field name while the employer rewords the question behind it.
-test('a stale plan: answers planned, drafted or saved for a question the page no longer asks are never typed or offered; unchanged ones still fill', async () => {
+parallelTest('a stale plan: answers planned, drafted or saved for a question the page no longer asks are never typed or offered; unchanged ones still fill', async () => {
   const yesNo = '<option value="">--</option><option value="1">Yes</option><option value="0">No</option>';
   const page = await open(`<form>
     <label for="question_3">LinkedIn Profile</label><input id="question_3" name="question_3">
@@ -1183,7 +1193,7 @@ test('a stale plan: answers planned, drafted or saved for a question the page no
   await page.close();
 });
 
-test('a planned answer to an unchanged "eligible to work" question is not typed either (wording beyond "authorized")', async () => {
+parallelTest('a planned answer to an unchanged "eligible to work" question is not typed either (wording beyond "authorized")', async () => {
   const label = 'Are you eligible to work in the country for which you are applying?';
   const page = await open(`<form><label for="question_1">${label}</label>
     <select id="question_1" name="question_1" required><option value="">--</option><option value="1">Yes</option><option value="0">No</option></select>
@@ -1225,14 +1235,14 @@ async function assertWordingResult(page, result) {
   assert.equal(await page.evaluate(() => window.__submitted), false);
 }
 
-test('direct reuse (no plan): a gross amount in € and a legal right to take employment are only offered; Notice period and contact fields fill', async () => {
+parallelTest('direct reuse (no plan): a gross amount in € and a legal right to take employment are only offered; Notice period and contact fields fill', async () => {
   const page = await open(wordingForm());
   const result = await fillPage(page, null, PROFILE, null, applyMemory(null, wordingMemory, false));
   await assertWordingResult(page, result);
   await page.close();
 });
 
-test('cached-plan reuse: a planned Settings answer and plan-linked saved answers to the same wordings are not typed', async () => {
+parallelTest('cached-plan reuse: a planned Settings answer and plan-linked saved answers to the same wordings are not typed', async () => {
   const page = await open(wordingForm());
   const plan = {
     ...GH_PLAN,
@@ -1250,7 +1260,7 @@ test('cached-plan reuse: a planned Settings answer and plan-linked saved answers
 // The page's question is read clipped to 300 characters; a sensitive clause after that must still count.
 const PREAMBLE = 'Please read the following carefully before you answer, because your answer is shared with the hiring team, kept with your application and may be checked against documents you provide later in the process. '.repeat(2);
 
-test('a long question whose pay or right-to-work clause comes after the clipped part: no planned or saved answer is typed', async () => {
+parallelTest('a long question whose pay or right-to-work clause comes after the clipped part: no planned or saved answer is typed', async () => {
   assert.ok(PREAMBLE.length > 300);
   const reworded = `${PREAMBLE}Do you have the right to work in the UK without sponsorship?`;
   const salary = `${PREAMBLE.replace('Please read', 'Kindly read')}What is your expected salary (EUR)?`; // another opening: clipped keys differ
@@ -1273,7 +1283,7 @@ test('a long question whose pay or right-to-work clause comes after the clipped 
   await page.close();
 });
 
-test('a long unchanged question with nothing sensitive still takes its planned answer and draft', async () => {
+parallelTest('a long unchanged question with nothing sensitive still takes its planned answer and draft', async () => {
   const essay = `${PREAMBLE}Tell us about a project you are proud of.`;
   const consent = `${PREAMBLE}Do you agree to our candidate privacy notice?`;
   const page = await open(`<form>
@@ -1292,4 +1302,9 @@ test('a long unchanged question with nothing sensitive still takes its planned a
   assert.deepEqual(result.drafted, [essay]);
   assert.equal(await page.evaluate(() => window.__submitted), false);
   await page.close();
+});
+
+// Last, so every parallelTest above is registered; the serial tests have all finished before this suite starts.
+describe('page-isolated fills (two at a time, #186)', { concurrency: 2 }, () => {
+  for (const [name, fn] of PARALLEL) it(name, (t) => parallelScope.run(t, fn, t));
 });
