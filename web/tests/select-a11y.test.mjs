@@ -18,7 +18,7 @@ const ENTRY = 'virtual:select-fixture';
 
 // Same shape as the Settings degree field: [{ '', 'Not set' }, ...DEGREES]. Its value is a getter/setter pair over
 // reactive state, which is what bind:value compiles to (the EEO fields), so window.setDegree is a code-driven change.
-// window.inputs records each input event the form hears, as seen at that moment (#180).
+// window.changes records each onvaluechange call, with what the form and the button show at that moment (#180).
 const ENTRY_CODE = `
 import { mount } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
@@ -38,26 +38,26 @@ mount(Select, {
     labelledby: 'lbl-degree',
     options: degrees,
     get value() { return bound.get('degree'); },
-    set value(v) { bound.set('degree', v); }
+    set value(v) { bound.set('degree', v); },
+    onvaluechange: (value) => {
+      const button = document.querySelector('#field-degree [role=combobox]');
+      window.changes.push({
+        value,
+        form: new FormData(document.getElementById('form')).get('degree'),
+        bound: bound.get('degree'),
+        shown: button.textContent.trim(),
+        expanded: button.getAttribute('aria-expanded')
+      });
+    }
   }
 });
 mount(Select, { target: document.getElementById('field-empty'), props: { name: 'empty', labelledby: 'lbl-empty', options: [] } });
 window.addEventListener('keydown', (e) => { window.lastKey = { key: e.key, prevented: e.defaultPrevented }; });
-window.inputs = [];
-document.getElementById('form').addEventListener('input', (e) => {
-  const button = e.target.parentElement.querySelector('[role=combobox]');
-  window.inputs.push({
-    name: e.target.name,
-    form: new FormData(e.currentTarget).get(e.target.name),
-    bound: bound.get('degree'),
-    shown: button.textContent.trim(),
-    expanded: button.getAttribute('aria-expanded')
-  });
-});
+window.changes = [];
 `;
 
-const inputs = (page) => page.evaluate(() => window.inputs);
-const heard = (value, shown) => ({ name: 'degree', form: value, bound: value, shown, expanded: 'false' });
+const changes = (page) => page.evaluate(() => window.changes);
+const heard = (value, shown) => ({ value, form: value, bound: value, shown, expanded: 'false' });
 
 const html = (entry) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Select fixture</title></head>
@@ -244,7 +244,7 @@ test('keyboard: Tab in, arrows move the active option, Enter and Space choose, f
   assert.equal(s.focused, true, 'focus stays on the combobox after choosing');
   assert.equal(s.shown, 'Bachelor’s');
   assert.equal(s.form.degree, 'bachelors', 'the hidden input submits the chosen value');
-  assert.deepEqual(await inputs(page), [heard('bachelors', 'Bachelor’s')], 'one input event, after the choice is committed');
+  assert.deepEqual(await changes(page), [heard('bachelors', 'Bachelor’s')], 'one onvaluechange call, after the choice is committed');
 
   await page.keyboard.press('Enter');
   s = await state(page, DEGREE);
@@ -259,7 +259,7 @@ test('keyboard: Tab in, arrows move the active option, Enter and Space choose, f
   assertClosed(s, 'after Space');
   assert.equal(s.focused, true);
   assert.equal(s.form.degree, 'phd');
-  assert.deepEqual(await inputs(page), [heard('bachelors', 'Bachelor’s'), heard('phd', 'PhD')]);
+  assert.deepEqual(await changes(page), [heard('bachelors', 'Bachelor’s'), heard('phd', 'PhD')]);
   assert.deepEqual(errors, []);
 });
 
@@ -280,7 +280,7 @@ test('Escape closes without changing the value, and only claims the key while op
   assert.equal(s.focused, true, 'focus stays on the combobox');
   assert.equal(s.shown, 'Bachelor’s');
   assert.equal(s.form.degree, 'bachelors', 'Escape keeps the earlier choice');
-  assert.deepEqual(await inputs(page), [heard('bachelors', 'Bachelor’s')], 'Escape fires no input event');
+  assert.deepEqual(await changes(page), [heard('bachelors', 'Bachelor’s')], 'Escape does not call onvaluechange');
   assert.deepEqual(await page.evaluate(() => window.lastKey), { key: 'Escape', prevented: true });
 
   await page.keyboard.press('Escape');
@@ -300,7 +300,7 @@ test('Tab while open closes the list, keeps the value and moves focus on', async
   assert.equal(s.focused, false);
   assert.equal(s.form.degree, '', 'Tab does not choose the active option');
   assert.equal(await page.evaluate((sel) => document.activeElement === document.querySelector(sel), EMPTY), true, 'focus moved to the next field');
-  assert.deepEqual(await inputs(page), [], 'Tab fires no input event');
+  assert.deepEqual(await changes(page), [], 'Tab does not call onvaluechange');
   assert.deepEqual(errors, []);
 });
 
@@ -319,7 +319,7 @@ test('an empty option list never opens, throws nothing and submits an empty valu
   const s = await state(page, EMPTY);
   assert.equal(s.expanded, 'false', 'click');
   assert.equal(s.form.empty, '');
-  assert.deepEqual(await inputs(page), []);
+  assert.deepEqual(await changes(page), []);
   assert.deepEqual(errors, []);
 });
 
@@ -338,7 +338,7 @@ test('a mouse pick inside the field label chooses, closes and keeps focus on the
   assert.equal(s.focused, true, 'focus stays on the combobox after a mouse pick');
   assert.equal(s.shown, 'PhD');
   assert.equal(s.form.degree, 'phd', 'the hidden input submits the picked value');
-  assert.deepEqual(await inputs(page), [heard('phd', 'PhD')], 'one input event for a mouse choice');
+  assert.deepEqual(await changes(page), [heard('phd', 'PhD')], 'one onvaluechange call for a mouse choice');
   assert.deepEqual(errors, []);
 });
 
@@ -349,19 +349,19 @@ test('clicking the visible label text still focuses and opens the combobox', asy
   assert.equal(s.focused, true, 'the label focuses its combobox');
   assert.equal(s.expanded, 'true', 'the label activates its combobox');
   assert.equal(s.form.degree, '');
-  assert.deepEqual(await inputs(page), []);
+  assert.deepEqual(await changes(page), []);
   assert.deepEqual(errors, []);
 });
 
-test('no input event on mount, on a code-driven value change, or when re-choosing the current option (#180)', async (t) => {
+test('no onvaluechange on mount, on a code-driven value change, or when re-choosing the current option (#180)', async (t) => {
   const { page, errors } = await open(t);
-  assert.deepEqual(await inputs(page), [], 'mount');
+  assert.deepEqual(await changes(page), [], 'mount');
 
   await page.evaluate(() => window.setDegree('masters'));
   let s = await state(page, DEGREE);
   assert.equal(s.form.degree, 'masters');
   assert.equal(s.shown, 'Master’s');
-  assert.deepEqual(await inputs(page), [], 'code-driven change');
+  assert.deepEqual(await changes(page), [], 'code-driven change');
 
   await page.focus(DEGREE);
   await page.keyboard.press('Enter');
@@ -377,17 +377,21 @@ test('no input event on mount, on a code-driven value change, or when re-choosin
   assertClosed(s, 'mouse re-choice still closes');
   assert.equal(s.focused, true);
   assert.equal(s.form.degree, 'masters');
-  assert.deepEqual(await inputs(page), [], 're-choosing the current option');
+  assert.deepEqual(await changes(page), [], 're-choosing the current option');
   assert.deepEqual(errors, []);
 });
 
-// Source wiring only: Settings marks a section dirty from input events bubbling to its panel, which is what the event
-// above feeds. This does not mount the Settings page or exercise its unsaved-changes prompt.
-test('Settings listens for input on the panel that holds its dropdowns', async () => {
+// Source wiring only: every Settings dropdown hands its changes to the same markDirty the panel's native oninput uses.
+// This reads the page source; it does not mount the Settings page or exercise its unsaved-changes prompt.
+test('Settings wires all four dropdowns to the markDirty its panel oninput uses', async () => {
   const src = await readFile(new URL('../src/routes/(app)/settings/+page.svelte', import.meta.url), 'utf8');
-  const panel = src.search(/<div class="panel" role="tabpanel".*oninput=\{\(\) => \(dirty = true\)\}/);
-  assert.ok(panel >= 0, 'the Settings panel sets dirty on input');
-  const selects = [...src.matchAll(/<Select\b/g)].map((m) => m.index);
-  assert.ok(selects.length >= 4, 'the Settings dropdowns are present');
-  assert.ok(selects.every((i) => i > panel), 'every Settings dropdown comes after the listening panel opens');
+  assert.match(src, /const markDirty = \(\) => \(dirty = true\);/, 'markDirty sets the unsaved-changes flag');
+  assert.match(src, /<div class="panel" role="tabpanel".*oninput=\{markDirty\}/, 'the panel oninput uses markDirty');
+  const selects = [...src.matchAll(/<Select\b[^\n]*/g)].map((m) => m[0]);
+  assert.equal(selects.length, 4, 'work authorization, sponsorship, degree and the EEO loop');
+  for (const name of ['name="workAuth"', 'name="requiresSponsorship"', 'name="degree"', 'name={key}']) {
+    const tag = selects.find((s) => s.includes(name));
+    assert.ok(tag, `a Settings dropdown with ${name}`);
+    assert.match(tag, /\sonvaluechange=\{markDirty\}\s/, `${name} passes onvaluechange={markDirty}`);
+  }
 });

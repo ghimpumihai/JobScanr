@@ -1,23 +1,25 @@
 <script lang="ts">
   // Custom dropdown replacing the native <select>; a hidden input keeps FormData working.
   // Focus stays on the button; the highlighted option is announced through aria-activedescendant (#176).
-  // A user's changed choice fires one bubbling `input` from the hidden input, as typing would, so form-level listeners
-  // such as the Settings unsaved-changes guard hear it (#180). Code-driven value changes stay silent.
+  // onvaluechange runs once per user choice that changes the value, after the hidden input, the button and any bound
+  // parent state show it (#180: the Settings unsaved-changes guard). Mount, code-driven updates, re-choosing the
+  // current option, Escape and Tab never call it.
   import { flushSync } from 'svelte';
   type Option = { value: string; label: string };
   let {
     name,
     value = $bindable(''),
     options,
-    labelledby
-  }: { name: string; value?: string; options: Option[]; labelledby?: string } = $props();
+    labelledby,
+    onvaluechange
+  }: { name: string; value?: string; options: Option[]; labelledby?: string; onvaluechange?: (value: string) => void } =
+    $props();
 
   const id = $derived(`dd-${name}`);
   const optId = (i: number) => `${id}-opt-${i}`;
   let open = $state(false);
   let active = $state(0);
   let root: HTMLDivElement;
-  let hidden: HTMLInputElement;
   const selected = $derived(options.find((o) => o.value === value));
 
   function show() {
@@ -31,8 +33,8 @@
     if (changed) value = o.value;
     open = false;
     if (!changed) return;
-    flushSync(); // the hidden input, the button and any bound parent state hold the new choice before anyone hears
-    if (hidden?.isConnected) hidden.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync(); // the hidden input, the button and any bound parent state hold the new choice before the callback
+    onvaluechange?.(o.value);
   }
   function onkeydown(e: KeyboardEvent) {
     if (e.key === 'Tab') return void (open = false);
@@ -56,7 +58,7 @@
 <svelte:window onpointerdown={(e) => { if (open && !root.contains(e.target as Node)) open = false; }} />
 
 <div class="dd" bind:this={root}>
-  <input type="hidden" {name} {value} bind:this={hidden} />
+  <input type="hidden" {name} {value} />
   <button
     type="button"
     class="input dd-btn"
