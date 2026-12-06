@@ -555,10 +555,10 @@ def test_digest_never_invents_a_confirmation_id_for_an_application_the_user_mark
 SYNTHETIC_EMAIL = "leak-canary-7f3a@example.invalid"
 
 
-async def _run_digest(users, dry_run=False, **patches):
+async def _run_digest(users, dry_run=False, profile=None, platforms=None, no_email=False, **patches):
     """Run the pipeline with one matching job and every DB call mocked; returns (exit code, mocks)."""
-    args = MagicMock(profile=None, dry_run=dry_run, failures_file=None, platforms=None, skip_platforms=None)
-    args.no_email = False
+    args = MagicMock(profile=profile, dry_run=dry_run, failures_file=None, platforms=platforms, skip_platforms=None)
+    args.no_email = no_email
     job = {
         "id": 100,
         "external_id": "e1",
@@ -663,3 +663,112 @@ async def test_fallback_digest_failure_is_logged_safely_and_retried(caplog, erro
     assert SYNTHETIC_EMAIL not in caplog.text
     assert f"Email digest failed ({category}); jobs stay unnotified" in caplog.text
     mocks["db.queries.mark_notified"].assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Active-user lookup failure (#174)
+# ---------------------------------------------------------------------------
+
+# Every call that scrapes, writes or sends: none may happen once the user lookup fails.
+_SIDE_EFFECTS = (
+    "db.queries.upsert_jobs",
+    "db.queries.touch_seen_jobs",
+    "db.queries.delete_stale_jobs",
+    "db.queries.close_unlisted_applications",
+    "db.queries.upsert_user_matches",
+    "db.queries.stage_user_applications",
+    "db.queries.save_workday_board_states",
+    "db.queries.save_workday_pod_backoff",
+    "db.queries.mark_notified",
+    "db.queries.mark_user_matches_notified",
+    "jobs.notify.send_user_digest",
+    "jobs.notify.send_email_digest",
+)
+
+
+SYNTHETIC_WORKDAY = {
+    "id": 20,
+    "name": "Synthetic Workday Co",
+    "ats_platform": "workday",
+    "ats_identifier": "synthco|wd1|External",
+    "career_url": "https://synthco.wd1.myworkdayjobs.com/External",
+}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param({}, id="daily-digest"),
+        # As workday.yml runs it, with a company that --platforms workday really selects.
+        pytest.param({"platforms": "workday", "no_email": True}, id="workday-no-email"),
+    ],
+)
+async def test_failed_user_lookup_aborts_before_scrape_without_leaking(caplog, mode):
+    caplog.set_level("DEBUG")
+    lookup = MagicMock(side_effect=RuntimeError(f"cannot read row for <{SYNTHETIC_EMAIL}>"))
+    patches = {
+        "db.queries.get_active_users": lookup,
+        "jobs.notify.send_user_digest": MagicMock(),
+        "jobs.notify.send_email_digest": MagicMock(),
+    }
+    if mode.get("platforms") == "workday":
+        companies = [SYNTHETIC_WORKDAY]
+        # Guards against a vacuous run: the Workday-only selection must keep this company.
+        assert scrape_and_notify._select_platforms(companies, "workday", None) == companies
+        patches["db.queries.get_all_companies"] = MagicMock(return_value=companies)
+
+    code, mocks = await _run_digest([], **mode, **patches)
+
+    assert code == 1
+    lookup.assert_called_once()
+    mocks["jobs.scrape_and_notify.scrape_all"].assert_not_called()
+    # Workday board state and pod back-off are read only after the user lookup.
+    mocks["db.queries.get_workday_board_states"].assert_not_called()
+    mocks["db.queries.get_workday_pod_backoff"].assert_not_called()
+    for target in _SIDE_EFFECTS:
+        mocks[target].assert_not_called()
+    assert "Could not load active users (RuntimeError); aborting before the scrape." in caplog.text
+    assert SYNTHETIC_EMAIL not in caplog.text
+    assert "falling back to profile.json" not in caplog.text
+    # The type name only: no traceback, whose last line would repeat the error text.
+    assert all(r.exc_info is None for r in caplog.records)
+
+
+@pytest.mark.anyio
+async def test_empty_user_lookup_still_sends_the_single_user_digest(caplog):
+    caplog.set_level("INFO")
+    send = MagicMock(return_value="MSG")
+
+    code, mocks = await _run_digest([], **{"jobs.notify.send_email_digest": send})
+
+    assert code == 0
+    mocks["jobs.scrape_and_notify.scrape_all"].assert_awaited_once()
+    send.assert_called_once()
+    mocks["db.queries.mark_notified"].assert_called_once_with([100])
+    assert "Could not load active users" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_explicit_profile_skips_the_user_lookup():
+    # Raising if called proves the bypass: --profile never depends on the users table (it still needs the DB).
+    lookup = MagicMock(side_effect=RuntimeError("must not be called"))
+    load_profile = MagicMock(return_value=PROFILE)  # patched: the real one rewrites the global config.PROFILE
+    send = MagicMock(return_value="MSG")
+
+    code, mocks = await _run_digest(
+        [],
+        profile="custom-profile.json",
+        **{
+            "db.queries.get_active_users": lookup,
+            "config.load_profile": load_profile,
+            "jobs.notify.send_email_digest": send,
+        },
+    )
+
+    assert code == 0
+    lookup.assert_not_called()
+    load_profile.assert_called_once_with("custom-profile.json")
+    mocks["db.queries.get_all_companies"].assert_called_once()
+    mocks["jobs.scrape_and_notify.scrape_all"].assert_awaited_once()
+    send.assert_called_once()
