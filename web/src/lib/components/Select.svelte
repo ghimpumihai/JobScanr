@@ -1,28 +1,41 @@
 <script lang="ts">
   // Custom dropdown replacing the native <select>; a hidden input keeps FormData working.
+  // Focus stays on the button; the highlighted option is announced through aria-activedescendant (#176).
   type Option = { value: string; label: string };
-  let { name, value = $bindable(''), options }: { name: string; value?: string; options: Option[] } = $props();
+  let {
+    name,
+    value = $bindable(''),
+    options,
+    labelledby
+  }: { name: string; value?: string; options: Option[]; labelledby?: string } = $props();
 
   const id = $derived(`dd-${name}`);
+  const optId = (i: number) => `${id}-opt-${i}`;
   let open = $state(false);
   let active = $state(0);
   let root: HTMLDivElement;
   const selected = $derived(options.find((o) => o.value === value));
 
   function show() {
+    if (!options.length) return;
     active = Math.max(0, options.findIndex((o) => o.value === value));
     open = true;
   }
   function pick(i: number) {
-    value = options[i].value;
+    const o = options[i];
+    if (o) value = o.value;
     open = false;
   }
   function onkeydown(e: KeyboardEvent) {
     if (e.key === 'Tab') return void (open = false);
-    if (e.key === 'Escape') return void (open = false);
+    if (e.key === 'Escape') {
+      if (open) e.preventDefault();
+      return void (open = false);
+    }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       if (!open) return show();
+      if (!options.length) return;
       active = (active + (e.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length;
     } else if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
@@ -42,7 +55,9 @@
     role="combobox"
     aria-haspopup="listbox"
     aria-expanded={open}
-    aria-controls={id}
+    aria-controls={open ? id : undefined}
+    aria-activedescendant={open && options[active] ? optId(active) : undefined}
+    aria-labelledby={labelledby}
     onclick={() => (open ? (open = false) : show())}
     {onkeydown}
   >
@@ -50,14 +65,20 @@
     <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
   </button>
   {#if open}
-    <ul class="dd-pop" role="listbox" {id}>
+    <!-- A mouse pick must not move focus off the button, and must not reach the wrapping <label>,
+         whose activation would click the button again and reopen the list (#176). -->
+    <ul class="dd-pop" role="listbox" {id} onmousedown={(e) => e.preventDefault()}>
       {#each options as o, i (o.value)}
         <li
+          id={optId(i)}
           role="option"
           aria-selected={o.value === value}
           class:on={i === active}
           onpointerenter={() => (active = i)}
-          onclick={() => pick(i)}
+          onclick={(e) => {
+            e.preventDefault();
+            pick(i);
+          }}
           onkeydown={() => {}}
         >
           <span>{o.label}</span>
