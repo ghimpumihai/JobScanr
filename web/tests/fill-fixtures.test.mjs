@@ -1194,3 +1194,102 @@ test('a planned answer to an unchanged "eligible to work" question is not typed 
   assert.equal(await page.evaluate(() => window.__submitted), false);
   await page.close();
 });
+
+// Follow-up to #170: pay and work-eligibility questions worded without the usual keywords.
+const AMOUNT = 'What is your desired annual gross amount (€)?';
+const LEGAL_RIGHT = 'Do you have the legal right to take employment in the UK?';
+const wordingForm = () => `<form>
+  <label for="first_name">First Name</label><input id="first_name" name="first_name">
+  <label for="email">Email</label><input id="email" name="email" type="email">
+  <label for="question_1">${AMOUNT}</label><input id="question_1" name="question_1" required>
+  <label for="question_2">${LEGAL_RIGHT}</label>
+  <select id="question_2" name="question_2" required><option value="">--</option><option value="1">Yes</option><option value="0">No</option></select>
+  <label for="question_3">Notice period</label><input id="question_3" name="question_3">
+  <button type="submit">Submit application</button></form>`;
+const wordingMemory = [
+  { id: 1, question_key: normalizeQuestion(AMOUNT), answer: '65000' },
+  { id: 2, question_key: normalizeQuestion(LEGAL_RIGHT), answer: 'Yes' },
+  { id: 3, question_key: 'notice period', answer: '1 month' }
+];
+async function assertWordingResult(page, result) {
+  assert.equal(await page.inputValue('#question_1'), '');
+  assert.equal(await page.inputValue('#question_2'), '');
+  assert.equal(await page.inputValue('#question_3'), '1 month'); // safe exact reuse still fills
+  assert.equal(await page.inputValue('#first_name'), 'Jane');
+  assert.equal(await page.inputValue('#email'), 'jane@example.com');
+  assert.deepEqual(result.review, [
+    { key: 'name:question_1', value: '65000' },
+    { key: 'name:question_2', value: 'Yes' }
+  ]);
+  assert.deepEqual(result.remembered, [{ label: 'Notice period', similar: false }]);
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+}
+
+test('direct reuse (no plan): a gross amount in € and a legal right to take employment are only offered; Notice period and contact fields fill', async () => {
+  const page = await open(wordingForm());
+  const result = await fillPage(page, null, PROFILE, null, applyMemory(null, wordingMemory, false));
+  await assertWordingResult(page, result);
+  await page.close();
+});
+
+test('cached-plan reuse: a planned Settings answer and plan-linked saved answers to the same wordings are not typed', async () => {
+  const page = await open(wordingForm());
+  const plan = {
+    ...GH_PLAN,
+    fields: [{ name: 'question_2', label: LEGAL_RIGHT, type: 'single_select', value: 1, option_label: 'Yes' }], // a Settings default
+    for_user: [
+      { name: 'question_1', label: AMOUNT, reason: 'no_confident_answer', memory_id: 1, memory_match: 'exact' },
+      { name: 'question_3', label: 'Notice period', reason: 'no_confident_answer', memory_id: 3, memory_match: 'exact' }
+    ]
+  };
+  const result = await fillPage(page, plan, PROFILE, null, applyMemory(plan, wordingMemory, false));
+  await assertWordingResult(page, result);
+  await page.close();
+});
+
+// The page's question is read clipped to 300 characters; a sensitive clause after that must still count.
+const PREAMBLE = 'Please read the following carefully before you answer, because your answer is shared with the hiring team, kept with your application and may be checked against documents you provide later in the process. '.repeat(2);
+
+test('a long question whose pay or right-to-work clause comes after the clipped part: no planned or saved answer is typed', async () => {
+  assert.ok(PREAMBLE.length > 300);
+  const reworded = `${PREAMBLE}Do you have the right to work in the UK without sponsorship?`;
+  const salary = `${PREAMBLE.replace('Please read', 'Kindly read')}What is your expected salary (EUR)?`; // another opening: clipped keys differ
+  const page = await open(`<form>
+    <label for="question_5">${reworded}</label>
+    <select id="question_5" name="question_5" required><option value="">--</option><option value="1">Yes</option><option value="0">No</option></select>
+    <label for="question_6">${salary}</label><input id="question_6" name="question_6" required>
+    <label for="question_3">Notice period</label><input id="question_3" name="question_3">
+    <button type="submit">Submit application</button></form>`);
+  // An old plan: the same field once asked for consent, with the same opening text.
+  const plan = { ...GH_PLAN, fields: [{ name: 'question_5', label: `${PREAMBLE}Do you agree to our candidate privacy notice?`, type: 'single_select', value: 1, option_label: 'Yes' }], for_user: [] };
+  // What the answer panel saved last time: the question as it reads it, clipped.
+  const saved = new Map([[normalizeQuestion(salary.slice(0, 300)), '60000'], ['notice period', '1 month']]);
+  const result = await fillPage(page, plan, {}, null, saved);
+  assert.equal(await page.inputValue('#question_5'), '');
+  assert.equal(await page.inputValue('#question_6'), '');
+  assert.equal(await page.inputValue('#question_3'), '1 month');
+  assert.deepEqual(result.review, [{ key: 'name:question_6', value: '60000' }]);
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('a long unchanged question with nothing sensitive still takes its planned answer and draft', async () => {
+  const essay = `${PREAMBLE}Tell us about a project you are proud of.`;
+  const consent = `${PREAMBLE}Do you agree to our candidate privacy notice?`;
+  const page = await open(`<form>
+    <label for="question_5">${consent}</label>
+    <select id="question_5" name="question_5"><option value="">--</option><option value="1">Yes</option><option value="0">No</option></select>
+    <label for="question_7">${essay}</label><textarea id="question_7" name="question_7"></textarea>
+    <button type="submit">Submit application</button></form>`);
+  const plan = {
+    ...GH_PLAN,
+    fields: [{ name: 'question_5', label: consent, type: 'single_select', value: 1, option_label: 'Yes' }],
+    for_user: [{ name: 'question_7', label: essay, reason: 'open_ended', draft: 'B-trees.', draft_status: 'generated' }]
+  };
+  const result = await fillPage(page, plan, {}, null);
+  assert.equal(await page.inputValue('#question_5'), '1');
+  assert.equal(await page.inputValue('#question_7'), 'B-trees.');
+  assert.deepEqual(result.drafted, [essay]);
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});

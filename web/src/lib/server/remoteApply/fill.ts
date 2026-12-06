@@ -48,6 +48,8 @@ export interface FormField {
   required: boolean;
   /** Equal-opportunity question: its value is never logged or stored. */
   eeo?: boolean;
+  /** The whole question asks about pay or the right to work in words past the clipped `label` (remember.ts). */
+  sensitive?: boolean;
 }
 
 export interface FillPlan {
@@ -492,7 +494,7 @@ export const needsAnswer = (f: FormField) => f.required && isEmpty(f.value);
  * listControls) of its controls. Radios and checkboxes sharing a name are one field. `hints` gives a combobox's options
  * by field name or id (from the fill plan); one without them is a search field. Bounded at READ_MS.
  */
-async function readAll(page: Page, hints: Record<string, string[]> = {}): Promise<{ field: FormField; marks: string[]; sure: boolean }[]> {
+async function readAll(page: Page, hints: Record<string, string[]> = {}): Promise<{ field: FormField; marks: string[]; sure: boolean; question: string }[]> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const raw = await Promise.race([
     page.locator(CONTROLS).evaluateAll((els, tag) => {
@@ -614,8 +616,10 @@ async function readAll(page: Page, hints: Record<string, string[]> = {}): Promis
     } else kind = 'text';
     const key = r.name && singleNames.get(r.name) === 1 ? `name:${r.name}` : r.id ? `id:${r.id}` : `label:${normalizeQuestion(label)}`;
     const eeo = ['select', 'search', 'radio'].includes(kind) && Boolean(names[r.name] ?? names[r.id] ?? eeoCategoryOf(label));
-    const field: FormField = { key, label, kind, value, required: members.some((m) => m.required), ...(options ? { options } : {}), ...(eeo ? { eeo } : {}) };
-    return { field, marks: members.map((m) => m.mark), sure: members.every((m) => m.sure) };
+    // A clause past the clip ("…, and your expected salary?") still makes the question one the user answers.
+    const sensitive = r.label.length > LABEL_MAX && jurisdiction(r.label);
+    const field: FormField = { key, label, kind, value, required: members.some((m) => m.required), ...(options ? { options } : {}), ...(eeo ? { eeo } : {}), ...(sensitive ? { sensitive } : {}) };
+    return { field, marks: members.map((m) => m.mark), sure: members.every((m) => m.sure), question: r.label };
   });
 }
 
@@ -744,11 +748,11 @@ export async function fillPage(
   // it (legends, Lever and Ashby groups, aria labels), is the one it was planned for. A field whose question cannot
   // be read is left for the user.
   const shownNow = plan ? await readAll(page, planHints(plan)).catch(() => []) : [];
-  const asked = (control: Control) => shownNow.find((e) => e.marks.includes(String(control.index)))?.field.label ?? '';
+  // The whole question, not the panel's clipped label: a changed or sensitive ending counts too.
+  const asked = (control: Control) => shownNow.find((e) => e.marks.includes(String(control.index)))?.question ?? '';
   const sameQuestion = (cached: string, control: Control) => {
     const now = normalizeQuestion(asked(control));
-    const then = normalizeQuestion(cached);
-    return now !== '' && (now === then || (asked(control).length >= LABEL_MAX && then.startsWith(now)));
+    return now !== '' && now === normalizeQuestion(cached);
   };
   const sensitive = (cached: string, control?: Control) => jurisdiction(cached) || (control !== undefined && jurisdiction(asked(control)));
 
