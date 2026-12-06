@@ -8,7 +8,6 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # Testing (unit tests skip network and DB integration by default via pytest.ini)
 python -m pytest tests/
 python -m pytest tests/test_ashby.py -k "throttle"        # single file / filter (one test file per scraper)
-python -m pytest tests/ -v --cov=.                        # with coverage
 
 # Web app (SvelteKit, in web/; reads the repo-root .env via envDir)
 cd web && npm test                                        # node --test tests/*.test.mjs (as in CI)
@@ -17,9 +16,7 @@ cd web && npm run dev                                     # dev server on :5173
 
 # Linting, formatting & type checking
 ruff check .                                              # lint check
-ruff check --fix .                                        # autofix lint issues
 ruff format --check .                                     # format check (120 char line length)
-ruff format .                                             # apply formatting
 mypy models.py config.py scrapers/                        # type check core modules (as in CI)
 
 # Validation & maintenance scripts
@@ -50,10 +47,3 @@ python -m scripts.test_email --limit 5                    # preview email digest
 This repository uses [GitHub Spec Kit](https://github.com/github/spec-kit) standards for structured agentic development:
 
 - **Constitution**: `.specify/constitution.md` documents repository invariants and non-negotiables.
-- **Workflow Skills**:
-  - `/spec-specify`: Draft functional specifications in `.specify/specs/<slug>/spec.md`.
-  - `/spec-plan`: Design technical architecture and data flow in `.specify/specs/<slug>/plan.md`.
-  - `/spec-tasks`: Break down plans into ordered checklists in `.specify/specs/<slug>/tasks.md`.
-  - `/spec-implement`: Execute implementation step-by-step against `tasks.md`.
-  - `/spec-converge`: Verify implementation against specification, tests, and linters.
-  - `/spec-bug`: Structured bug assessment, reproduction, root-cause patch, and regression tests.
