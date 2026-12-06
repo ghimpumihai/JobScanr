@@ -218,6 +218,13 @@ Decisions made on 2026-12-06 (owner chose all three parts):
    that cannot be read is left for the user. The wording list covers common pay and work-eligibility phrasings
    ("eligible to work", "legally able to work", "right-to-work", citizenship, green card, H-1B, remuneration, wage,
    hourly rate, OTE), with spaces matching hyphens and underscores.
+8. **Amended 2026-12-06 (follow-up to #170, found in an offline review of the merged tree):** the wording list also
+   covers amounts without the word salary ("desired annual gross amount (€)", net or yearly amounts, total package,
+   currency symbols and ISO codes) and employment-right phrasings ("legal right to take employment", "entitled to
+   take up employment", "eligible for employment", legal status, work rights, residence permit, settled status, leave
+   to remain, Blue Card). The page's question is clipped to 300 characters for the panel; plan-backed writes now
+   compare and classify the whole question, and a field whose clipped-off part is sensitive is marked `sensitive`
+   and treated as review-only on every path. The list stays a keyword heuristic.
 
 ## 4. Constitution & Invariant Checks
 
@@ -266,6 +273,10 @@ Decisions made on 2026-12-06 (owner chose all three parts):
     radios with a legend, an `aria-label` field, an unlabelled field, a draft, a plan-linked saved answer) types and
     offers nothing for them, while unchanged planned, drafted and saved answers still fill; an unchanged "eligible to
     work" question gets no planned answer; nothing is submitted.
+12. FR-5.8, in Chromium on synthetic forms: "What is your desired annual gross amount (€)?" and "Do you have the legal
+    right to take employment in the UK?" are only offered, by direct and by cached-plan reuse, while Notice period and
+    contact fields fill; a long question whose sensitive clause comes after the clip gets no planned or saved answer,
+    while a long unchanged non-sensitive question keeps its planned answer and draft; nothing is submitted.
 
 ### 5.2 Live check (owner's go-ahead per run; staging; nothing submitted)
 - The pilot's Stripe and Palantir postings with the owner's real CV: record Needs you count before and after
