@@ -70,6 +70,37 @@ const day = (raw: unknown) => {
 const fact = (k: string, v: unknown) => (typeof v === 'string' && v.trim() ? [{ k, v: v.trim() }] : []);
 const label = (raw: unknown) => (typeof raw === 'string' ? raw.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase()) : undefined);
 
+// Workday's language-region path prefix, as in https://tenant.wd5.myworkdayjobs.com/en-US/Site/job/... (#181).
+const WORKDAY_LOCALE = /^[a-z]{2}-[A-Z]{2}$/;
+
+/**
+ * The posting slug in a stored Workday careers URL, or null to keep using the stored external ID (#181).
+ *
+ * The scraper stores jobPostingId as the external ID but fetches details by the listing's externalPath slug
+ * (scrapers/workday.py), which survives only as the last segment of the stored URL. That URL is read as data only:
+ * it must be https on exactly the identifier's own host and site, in the form /{site}/job/.../{slug} or
+ * /{xx-XX}/{site}/job/.../{slug}; the request host is always built from the identifier, never from this URL.
+ */
+export function workdaySlug(tenant: string, wd: string, site: string, postingUrl: unknown): string | null {
+  if (typeof postingUrl !== 'string' || !postingUrl) return null;
+  let u: URL;
+  try {
+    u = new URL(postingUrl);
+  } catch {
+    return null;
+  }
+  const host = `${tenant}.${wd}.myworkdayjobs.com`.toLowerCase(); // URL lowercases hostnames
+  if (u.protocol !== 'https:' || u.hostname !== host || u.port || u.username || u.password) return null;
+  const parts = u.pathname.split('/').slice(1); // the pathname starts with '/'
+  if (WORKDAY_LOCALE.test(parts[0] ?? '')) parts.shift();
+  if (parts[0] !== site || parts[1] !== 'job') return null;
+  const rest = parts.slice(2);
+  // A trailing slash or '//' leaves an empty segment: not the exact shape, so the external ID is used.
+  if (!rest.length || rest.some((s) => !s)) return null;
+  const slug = rest[rest.length - 1];
+  return SEGMENT.test(slug) ? slug : null;
+}
+
 type Fetch = typeof fetch;
 async function getJson(fetchImpl: Fetch, url: string, init: RequestInit = {}): Promise<any> {
   const res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: 'error' });
@@ -80,12 +111,14 @@ async function getJson(fetchImpl: Fetch, url: string, init: RequestInit = {}): P
 /**
  * The posting's description from its job board, or null when the platform has no public single-posting endpoint
  * (Teamtailor, Google) or the identifiers look wrong. Network and HTTP failures throw; the caller shows "couldn't load".
+ * `postingUrl` is the stored careers URL, used for Workday only to pick the detail slug (see workdaySlug).
  */
 export async function fetchDescription(
   platform: string,
   ident: string,
   externalId: string,
-  fetchImpl: Fetch = fetch
+  fetchImpl: Fetch = fetch,
+  postingUrl?: string | null
 ): Promise<Description | null> {
   const seg = encodeURIComponent;
   if (platform === 'greenhouse' && SEGMENT.test(ident) && /^\d+$/.test(externalId)) {
@@ -127,7 +160,8 @@ export async function fetchDescription(
     // tenant|wdN|site (constitution 1.4). One request per opened role; a Cloudflare challenge is a plain failure here.
     const [tenant, wd, site] = ident.split('|');
     if (!/^[a-z0-9-]+$/i.test(tenant ?? '') || !/^wd\d{1,3}$/.test(wd ?? '') || !SEGMENT.test(site ?? '') || !SEGMENT.test(externalId)) return null;
-    const j = await getJson(fetchImpl, `https://${tenant}.${wd}.myworkdayjobs.com/wday/cxs/${tenant}/${site}/job/${seg(externalId)}`, {
+    const slug = workdaySlug(tenant, wd, site, postingUrl) ?? externalId;
+    const j = await getJson(fetchImpl, `https://${tenant}.${wd}.myworkdayjobs.com/wday/cxs/${tenant}/${site}/job/${seg(slug)}`, {
       headers: { accept: 'application/json' }
     });
     const info = j.jobPostingInfo ?? {};

@@ -39,7 +39,7 @@ export const GET: RequestHandler = async ({ locals, url }) => {
   // Row-level security limits this to the user's own applications.
   const { data } = await locals.supabase
     .from('applications')
-    .select('id, job_postings!inner(external_id, companies!inner(ats_platform, ats_identifier))')
+    .select('id, job_postings!inner(external_id, url, companies!inner(ats_platform, ats_identifier))')
     .eq('id', Number(idRaw))
     .maybeSingle();
   const posting: any = data?.job_postings; // nested join rows are untyped
@@ -47,7 +47,9 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 
   let description: Description | null = null;
   try {
-    description = await fetchDescription(posting.companies?.ats_platform ?? '', posting.companies?.ats_identifier ?? '', String(posting.external_id ?? ''));
+    // The stored URL is data only: Workday reads its posting slug from it (#181); the request host never comes from it.
+    const postingUrl = typeof posting.url === 'string' ? posting.url : null;
+    description = await fetchDescription(posting.companies?.ats_platform ?? '', posting.companies?.ats_identifier ?? '', String(posting.external_id ?? ''), fetch, postingUrl);
   } catch (e) {
     console.error('Description fetch failed:', e instanceof Error ? e.message : 'Error');
   }
