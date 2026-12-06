@@ -16,6 +16,10 @@ from jobs.digest import build_digest
 
 logger = logging.getLogger(__name__)
 
+# Seconds per blocking SMTP operation (connect, STARTTLS, login, each command and reply), not a total deadline for
+# one send. Without it, a stalled server holds every later user's digest until the job timeout (#175).
+SMTP_TIMEOUT_SECONDS = 30
+
 
 def build_html_digest(jobs: list[dict]) -> str:
     rows = ""
@@ -359,7 +363,7 @@ def _send_email(subject: str, text_body: str, html_body: str, to_email: str | No
 </html>"""
     msg.add_alternative(wrapper_html, subtype="html")
 
-    with smtplib.SMTP(host, port) as smtp:
+    with smtplib.SMTP(host, port, timeout=SMTP_TIMEOUT_SECONDS) as smtp:
         smtp.starttls()
         smtp.login(user, password)
         smtp.send_message(msg)

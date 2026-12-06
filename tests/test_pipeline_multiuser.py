@@ -608,7 +608,15 @@ PROFILE = {"titles": ["software engineer"], "levels": ["junior"], "locations": [
 
 
 @pytest.mark.anyio
-async def test_digest_logs_never_name_recipients_on_send_or_smtp_failure(caplog):
+@pytest.mark.parametrize(
+    ("make_error", "category"),
+    [
+        pytest.param(_refused, "SMTPRecipientsRefused", id="refused"),
+        # What the per-operation SMTP timeout (#175) raises; the text here is synthetic, to prove it is never logged.
+        pytest.param(lambda addr: TimeoutError(f"timed out talking to <{addr}>"), "TimeoutError", id="timeout"),
+    ],
+)
+async def test_digest_logs_never_name_recipients_on_send_or_smtp_failure(caplog, make_error, category):
     caplog.set_level("INFO")
     users = [
         {"id": 1, "email": SYNTHETIC_EMAIL, "profile_filters": PROFILE},
@@ -617,14 +625,15 @@ async def test_digest_logs_never_name_recipients_on_send_or_smtp_failure(caplog)
 
     def send(user, unnotified, activity=None, boards=None):
         if user["id"] == 1:
-            raise _refused(user["email"])
+            raise make_error(user["email"])
         return "MSG"
 
     code, mocks = await _run_digest(users, **{"jobs.notify.send_user_digest": MagicMock(side_effect=send)})
 
     assert code == 0
     assert SYNTHETIC_EMAIL not in caplog.text
-    assert "Digest failed for user 1 (SMTPRecipientsRefused)" in caplog.text
+    assert "timed out talking to" not in caplog.text
+    assert f"Digest failed for user 1 ({category})" in caplog.text
     assert "Personalized digest sent to user 2 (1 new matches)" in caplog.text
     assert "Digests sent: 1." in caplog.text
     # The failed user's matches stay unnotified so the next run retries them.

@@ -1,3 +1,6 @@
+from unittest.mock import patch
+
+from jobs import notify
 from jobs.notify import build_html_digest
 
 
@@ -70,3 +73,21 @@ def test_html_escaping_prevents_injection():
     assert "&lt;€50k &amp; €60k&gt;" in html
     assert "⏳ &lt;2026-12-31&gt;" in html
     assert 'href="https://example.com/job?id=1&amp;ref=&quot;onload=&quot;evil()"' in html
+
+
+def test_smtp_connection_has_a_per_operation_timeout(monkeypatch):
+    # Synthetic settings; the constructor is mocked, so nothing connects.
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.invalid")
+    monkeypatch.setenv("SMTP_PORT", "2525")
+    monkeypatch.setenv("SMTP_USER", "sender@example.invalid")
+    monkeypatch.setenv("SMTP_PASS", "not-a-secret")
+
+    with patch("jobs.notify.smtplib.SMTP") as smtp_cls:
+        notify._send_email("Subject", "text", "<p>html</p>", to_email="reader@example.invalid")
+
+    assert notify.SMTP_TIMEOUT_SECONDS == 30
+    smtp_cls.assert_called_once_with("smtp.example.invalid", 2525, timeout=30)
+    smtp = smtp_cls.return_value.__enter__.return_value
+    smtp.starttls.assert_called_once_with()
+    smtp.login.assert_called_once_with("sender@example.invalid", "not-a-secret")
+    smtp.send_message.assert_called_once()
