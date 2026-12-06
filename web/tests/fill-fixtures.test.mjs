@@ -7,7 +7,7 @@ import { chromium } from 'playwright-core';
 import { createServer } from 'vite';
 
 const vite = await createServer({ server: { middlewareMode: true, ws: false }, logLevel: 'error' });
-const { fillPage, eeoChoice, educationChoice, typeAnswer, optionChoice, readFields, writeField, searchField, LeftFormError } = await vite.ssrLoadModule('/src/lib/server/remoteApply/fill.ts');
+const { applyMemory, fillPage, eeoChoice, educationChoice, locationChoice, normalizeQuestion, typeAnswer, optionChoice, readFields, writeField, searchField, LeftFormError } = await vite.ssrLoadModule('/src/lib/server/remoteApply/fill.ts');
 const { captchaVisible, isConfirmation } = await vite.ssrLoadModule('/src/lib/server/remoteApply/detect.ts');
 
 let browser;
@@ -70,7 +70,7 @@ const GH_PLAN = {
   for_user: [{ name: 'question_4', label: 'Why Acme?', reason: 'open_ended' }]
 };
 
-test('Greenhouse-shaped form: planned answers by name, standard fields by label, CV attached, nothing submitted', async () => {
+test('Greenhouse-shaped form: planned answers by name, standard fields by label, CV attached, nothing submitted; Settings right-to-work defaults are not typed', async () => {
   const page = await open(GREENHOUSE);
   const result = await fillPage(page, GH_PLAN, PROFILE, CV);
   const value = (sel) => page.inputValue(sel);
@@ -79,8 +79,10 @@ test('Greenhouse-shaped form: planned answers by name, standard fields by label,
   assert.equal(await value('#last_name'), 'Q Doe');
   assert.equal(await value('#email'), 'jane@example.com');
   assert.equal(await value('#phone'), '+44 7000 000000');
-  assert.equal(await value('#question_1'), '1');
-  assert.equal(await value('#question_2'), 'No');
+  // An old plan's Settings answers to right-to-work questions: never typed, never offered (they depend on the country).
+  assert.equal(await value('#question_1'), '');
+  assert.equal(await value('#question_2'), '');
+  assert.deepEqual(result.review, []);
   assert.equal(await value('#question_3'), 'https://linkedin.com/in/jane'); // planned, not claimed twice
   assert.equal(await value('#question_4'), ''); // open-ended: left for the user
   assert.deepEqual(await page.$eval('#resume', (el) => [...el.files].map((f) => f.name)), ['Jane Doe CV.pdf']);
@@ -124,7 +126,7 @@ test('LLM drafts go only into their own free-text field and are never submitted 
   await page.close();
 });
 
-test('saved answers go only into their own field; dropdowns only on an option match, any case (answer memory)', async () => {
+test('saved answers go only into their own field; dropdowns only on an option match, any case; salary only offered (answer memory)', async () => {
   const page = await open(`<form>
     <label for="question_7">Salary expectations</label><input id="question_7" name="question_7">
     <label for="question_8">Willing to relocate?</label><select id="question_8" name="question_8"><option value="">--</option><option value="1">Yes</option><option value="0">No</option></select>
@@ -148,13 +150,14 @@ test('saved answers go only into their own field; dropdowns only on an option ma
     ]
   };
   const result = await fillPage(page, plan, {}, null);
-  assert.equal(await page.inputValue('#question_7'), '60,000 EUR');
+  assert.equal(await page.inputValue('#question_7'), ''); // salary: offered to check, never typed
   assert.equal(await page.inputValue('#question_8'), '1');
   assert.equal(await page.inputValue('#question_9'), '');
   assert.equal(await page.isChecked('#question_10'), false);
   assert.equal(await page.inputValue('#question_11'), '');
   assert.equal(await page.inputValue('#other'), '');
-  assert.deepEqual(result.remembered, [{ label: 'Salary expectations', similar: true }, { label: 'Willing to relocate?', similar: false }]);
+  assert.deepEqual(result.remembered, [{ label: 'Willing to relocate?', similar: false }]);
+  assert.deepEqual(result.review, [{ key: 'name:question_7', value: '60,000 EUR' }]);
   assert.deepEqual(result.unfilled, ['Work arrangement', 'I consent', 'Years of experience']);
   assert.equal(await page.evaluate(() => window.__submitted), false);
   await page.close();
@@ -207,7 +210,7 @@ test('a server-rendered form is filled only once its scripts have loaded (#137)'
     await route.fulfill({ contentType: 'text/javascript', body: '' });
   });
   await page.setContent(
-    `<form><label for="q1">Authorized to work</label><input id="q1" name="question_1" role="combobox" aria-controls="m1">
+    `<form><label for="q1">Willing to relocate</label><input id="q1" name="question_1" role="combobox" aria-controls="m1">
       <ul id="m1" hidden><li role="option" onclick="document.getElementById('q1').dataset.picked = this.textContent">Yes</li></ul></form>
     <script>
       fetch('https://form.test/app.js').then(() => {
@@ -216,7 +219,7 @@ test('a server-rendered form is filled only once its scripts have loaded (#137)'
     </script>${TRAP}`,
     { waitUntil: 'domcontentloaded' }
   );
-  const plan = { ...GH_PLAN, fields: [{ name: 'question_1', label: 'Authorized to work', type: 'single_select', value: 1, option_label: 'Yes' }], for_user: [] };
+  const plan = { ...GH_PLAN, fields: [{ name: 'question_1', label: 'Willing to relocate', type: 'single_select', value: 1, option_label: 'Yes' }], for_user: [] };
   const result = await fillPage(page, plan, {}, null);
   assert.equal(await page.$eval('#q1', (el) => el.dataset.picked), 'Yes');
   assert.deepEqual(result.unfilled, []);
@@ -225,12 +228,12 @@ test('a server-rendered form is filled only once its scripts have loaded (#137)'
 
 test('a dropdown that takes more than 2 s to click is still filled (#137, Browserbase)', async () => {
   // A cover over the dropdown for 3 s stands in for a remote browser, where one click took ~2.5 s.
-  const page = await open(`<form><label for="q1">Authorized to work</label>
+  const page = await open(`<form><label for="q1">Willing to relocate</label>
     <input id="q1" name="question_1" role="combobox" aria-controls="m1" onclick="document.getElementById('m1').hidden = false">
     <ul id="m1" hidden><li role="option" onclick="document.getElementById('q1').dataset.picked = this.textContent">Yes</li></ul>
     <div id="cover" style="position:fixed;inset:0"></div></form>
     <script>setTimeout(() => document.getElementById('cover').remove(), 3000);</script>`);
-  const plan = { ...GH_PLAN, fields: [{ name: 'question_1', label: 'Authorized to work', type: 'single_select', value: 1, option_label: 'Yes' }], for_user: [] };
+  const plan = { ...GH_PLAN, fields: [{ name: 'question_1', label: 'Willing to relocate', type: 'single_select', value: 1, option_label: 'Yes' }], for_user: [] };
   const result = await fillPage(page, plan, {}, null);
   assert.equal(await page.$eval('#q1', (el) => el.dataset.picked), 'Yes');
   assert.deepEqual(result.unfilled, []);
@@ -260,7 +263,7 @@ test('real-form labels: one field for first and last name, ethnicity is not a ci
 // wrong fields (Phone got the city), and each unmatched dropdown waited Playwright's 30 s default.
 test('inputs inserted mid-fill never shift values into the wrong fields', async () => {
   const page = await open(`<form>
-    <label for="q1">Are you authorized to work?</label><input id="q1" name="question_1" role="combobox" aria-controls="m1">
+    <label for="q1">Are you willing to relocate?</label><input id="q1" name="question_1" role="combobox" aria-controls="m1">
     <ul id="m1" hidden><li role="option">Yes</li><li role="option">No</li></ul>
     <label for="first">First Name</label><input id="first">
     <label for="phone">Phone</label><input id="phone" type="tel">
@@ -275,7 +278,7 @@ test('inputs inserted mid-fill never shift values into the wrong fields', async 
       });
       m1.addEventListener('click', (e) => { q1.value = e.target.textContent; m1.hidden = true; });
     </script>`);
-  const plan = { ...GH_PLAN, fields: [{ name: 'question_1', label: 'Are you authorized to work?', type: 'single_select', value: 1, option_label: 'Yes' }] };
+  const plan = { ...GH_PLAN, fields: [{ name: 'question_1', label: 'Are you willing to relocate?', type: 'single_select', value: 1, option_label: 'Yes' }] };
   const started = Date.now();
   const result = await fillPage(page, plan, PROFILE, null);
 
@@ -360,7 +363,7 @@ test('profile values stay out of textareas, custom questions, and long or questi
 test('a dropdown picks its own option even when a native select earlier on the page has the same text', async () => {
   const page = await open(`<form>
     <label for="eeo">Are you a veteran</label><select id="eeo"><option></option><option>Yes</option><option>No</option></select>
-    <label for="q1">Authorized to work</label><input id="q1" name="question_1" role="combobox" aria-controls="m1">
+    <label for="q1">Willing to relocate</label><input id="q1" name="question_1" role="combobox" aria-controls="m1">
     <ul id="m1" hidden><li role="option">Yes</li><li role="option">No</li></ul>
     <button type="submit">Submit</button></form>
     <script>
@@ -368,11 +371,11 @@ test('a dropdown picks its own option even when a native select earlier on the p
       q1.addEventListener('click', () => (m1.hidden = false));
       m1.addEventListener('click', (e) => { q1.value = e.target.textContent; m1.hidden = true; });
     </script>`);
-  const plan = { ...GH_PLAN, fields: [{ name: 'question_1', label: 'Authorized to work', type: 'single_select', value: 1, option_label: 'Yes' }] };
+  const plan = { ...GH_PLAN, fields: [{ name: 'question_1', label: 'Willing to relocate', type: 'single_select', value: 1, option_label: 'Yes' }] };
   const result = await fillPage(page, plan, PROFILE, null);
   assert.equal(await page.inputValue('#q1'), 'Yes');
   assert.equal(await page.inputValue('#eeo'), ''); // the native select is not touched
-  assert.ok(!result.unfilled.includes('Authorized to work'));
+  assert.ok(!result.unfilled.includes('Willing to relocate'));
   await page.close();
 });
 
@@ -643,17 +646,17 @@ test('optionChoice: exact first, else one whole-word prefix; never two, never a 
 
 test('planned answers fill radio groups and prefix-named options; two candidates fill nothing (answer panel)', async () => {
   const page = await open(`<form>
-    <fieldset><legend>Authorized to work?</legend>
+    <fieldset><legend>Willing to relocate?</legend>
       <input type="radio" id="r1" name="question_1" value="a"><label for="r1">Yes, I am authorized</label>
       <input type="radio" id="r2" name="question_1" value="b"><label for="r2">No</label></fieldset>
-    <label for="question_2">Sponsorship?</label>
+    <label for="question_2">Hybrid OK?</label>
     <select id="question_2" name="question_2"><option value="">--</option><option value="9">No, I do not need it</option><option value="8">Yes</option></select>
     <label for="question_3">Start?</label>
     <select id="question_3" name="question_3"><option value="">--</option><option>Now, full time</option><option>Now, part time</option></select>
     <button type="submit">Submit</button>
   </form>`);
   const field = (name, label, option_label) => ({ name, label, type: 'single_select', value: 'x', option_label });
-  const plan = { ...GH_PLAN, fields: [field('question_1', 'Authorized to work?', 'Yes'), field('question_2', 'Sponsorship?', 'No'), field('question_3', 'Start?', 'Now')], for_user: [] };
+  const plan = { ...GH_PLAN, fields: [field('question_1', 'Willing to relocate?', 'Yes'), field('question_2', 'Hybrid OK?', 'No'), field('question_3', 'Start?', 'Now')], for_user: [] };
   const result = await fillPage(page, plan, {}, null);
   assert.equal(await page.isChecked('#r1'), true);
   assert.equal(await page.inputValue('#question_2'), '9');
@@ -705,14 +708,14 @@ test('a dropdown the form does not keep is reported for the user, not as filled 
   const page = await open(`<form>
     <label for="question_1">Authorized?</label>
     <select id="question_1" name="question_1" required onchange="setTimeout(() => (this.value = ''), 0)"><option value="">--</option><option value="1">Yes</option></select>
-    <label for="question_2">Sponsorship?</label>
+    <label for="question_2">Hybrid OK?</label>
     <select id="question_2" name="question_2" required><option value="">--</option><option value="0">No</option></select>
     <button type="submit">Submit</button></form>`);
   const field = (name, label, option_label) => ({ name, label, type: 'single_select', value: 'x', option_label });
-  const plan = { ...GH_PLAN, fields: [field('question_1', 'Authorized?', 'Yes'), field('question_2', 'Sponsorship?', 'No')], for_user: [] };
+  const plan = { ...GH_PLAN, fields: [field('question_1', 'Authorized?', 'Yes'), field('question_2', 'Hybrid OK?', 'No')], for_user: [] };
   const result = await fillPage(page, plan, {}, null);
   assert.deepEqual(result.unfilled, ['Authorized?']);
-  assert.deepEqual(result.labels, ['Sponsorship?']);
+  assert.deepEqual(result.labels, ['Hybrid OK?']);
   assert.equal(result.filled, 1);
   assert.deepEqual(result.required, ['Authorized?']);
   await page.close();
@@ -819,6 +822,375 @@ test('writeField: a checkbox list touches only the boxes that change; a search p
   assert.equal((await writeField(page, 'id:loc', 'Londonderry, UK', {}, 'Lond')).value, 'Londonderry, UK');
   // An empty search lists the options as the list opens: this list shows nothing until you type.
   assert.deepEqual(await searchField(page, 'id:loc', ''), []);
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+// fill-fact-answers, part C: rule fixes, no AI.
+test('Palantir (Lever): the university and intended graduation year dropdowns fill; high-school questions stay empty', async () => {
+  const page = await open(readFileSync(new URL('lever-1.html', FIXTURES), 'utf8'));
+  const profile = { ...PROFILE, education: { school: 'Aalto University', graduation_year: '2026' } };
+  const result = await fillPage(page, null, profile, CV);
+  const value = (start) => result.fields.find((f) => f.label.startsWith(start))?.value;
+  assert.equal(value('Which university are you currently attending'), 'Aalto University');
+  assert.equal(value('Please include your intended graduation year'), '2026');
+  assert.equal(value('High School Name'), '');
+  assert.equal(value('Year of High School Graduation'), '');
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('a university not in the list leaves the question empty, never "Other" (Lever)', async () => {
+  const page = await open(readFileSync(new URL('lever-1.html', FIXTURES), 'utf8'));
+  const result = await fillPage(page, null, { ...PROFILE, education: { school: 'University College London' } }, CV);
+  assert.equal(result.fields.find((f) => f.label.startsWith('Which university'))?.value, '');
+  assert.ok(result.unfilled.includes('School'));
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('a short "High School" field never takes the profile school or year; the real School field does', async () => {
+  const page = await open(`<form>
+    <label for="hs">High School Name</label><input id="hs">
+    <label for="hsy">Year of high school graduation</label><input id="hsy">
+    <label for="sc">School</label><input id="sc">
+    <label for="gy">Year of graduation</label><input id="gy">
+    <button type="submit">Submit</button></form>`);
+  await fillPage(page, null, { education: { school: 'Aalto University', graduation_year: '2026' } }, null);
+  assert.equal(await page.inputValue('#hs'), '');
+  assert.equal(await page.inputValue('#hsy'), '');
+  assert.equal(await page.inputValue('#sc'), 'Aalto University');
+  assert.equal(await page.inputValue('#gy'), '2026');
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('locationChoice: the city, narrowed by the rest of the location; never a guess', () => {
+  const london = ['London, England, United Kingdom', 'London, Ontario, Canada', 'Londonderry, Northern Ireland, United Kingdom'];
+  assert.equal(locationChoice(london, 'London, United Kingdom'), 0);
+  assert.equal(locationChoice(london, 'London, Canada'), 1);
+  assert.equal(locationChoice(london, 'London, UK'), -1); // no country aliases
+  assert.equal(locationChoice(london, 'London'), -1); // two Londons
+  assert.equal(locationChoice(['Bucharest, Romania', 'Londonderry, Northern Ireland'], 'London'), -1); // not a prefix of a word
+  assert.equal(locationChoice(['Bucharest, Romania'], 'Bucharest'), 0);
+  assert.equal(locationChoice(['Bucharest, Romania'], ''), -1);
+});
+
+test('a location lookup searches the city and picks the one matching option, or none (Greenhouse "Location (City)")', async () => {
+  const options = ['London, England, United Kingdom', 'London, Ontario, Canada', 'Londonderry, Northern Ireland, United Kingdom'];
+  for (const [location, wanted] of [['London, United Kingdom', options[0]], ['London, UK', '']]) {
+    const page = await open(`<form>${combo('candidate-location', 'Location (City)', options, true)}<button type="submit">Submit</button></form>${TYPEAHEAD}`);
+    const result = await fillPage(page, null, { location }, null);
+    assert.equal(await page.$eval('#candidate-location', (el) => el.dataset.picked ?? ''), wanted, location);
+    assert.equal(result.unfilled.includes('Location (City)'), !wanted);
+    assert.equal(await page.evaluate(() => window.__submitted), false);
+    await page.close();
+  }
+});
+
+test('saved Cloudflare form: "Location (City)" is taken by the location rule, as a lookup (greenhouse-4)', async () => {
+  const page = await open(readFileSync(new URL('greenhouse-4.html', FIXTURES), 'utf8'));
+  const result = await fillPage(page, null, PROFILE, CV);
+  // Offline the lookup has no options to show, so it is attempted and reported for the user.
+  assert.ok(result.unfilled.includes('Location (City)'));
+  assert.ok(!result.labels.includes('Location (City)'));
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+// fill-fact-answers, FR-3: saved answers by the same question text, on every platform.
+const savedAnswers = (pairs) => new Map(pairs.map(([q, a]) => [normalizeQuestion(q), a]));
+
+test('Palantir (Lever, no plan): saved answers fill text, dropdown and radio questions; a non-option stays empty; sponsorship is left to check', async () => {
+  const page = await open(readFileSync(new URL('lever-1.html', FIXTURES), 'utf8'));
+  const saved = savedAnswers([
+    ['Current location', 'London'],
+    ['please tell us how you heard about this internship opportunity', 'friend or family'], // any case and punctuation
+    ['Do you have any, or anticipate any upcoming offer deadlines?', 'No'],
+    ['Are you legally authorized to work in the country for which you are applying?', 'Maybe'],
+    ['Will you now or in the future require sponsorship for employment visa status (e.g., H-1B, etc.)?', 'no']
+  ]);
+  const result = await fillPage(page, null, PROFILE, CV, saved);
+  const value = (start) => result.fields.find((f) => f.label.startsWith(start))?.value;
+  assert.equal(value('Current location'), 'London');
+  assert.equal(value('Please tell us how you heard'), 'Friend or Family');
+  assert.equal(value('Do you have any, or anticipate'), 'No');
+  // Right-to-work questions: never typed from memory (the country may differ); the saved option is offered to check.
+  assert.equal(value('Will you now or in the future require sponsorship'), '');
+  assert.equal(value('Are you legally authorized'), '');
+  const sponsorship = result.fields.find((f) => f.label.startsWith('Will you now or in the future require sponsorship'));
+  assert.deepEqual(result.review, [{ key: sponsorship.key, value: 'No' }]); // "Maybe" is no option, so not offered
+  assert.ok(!result.unfilled.some((l) => /sponsorship|authorized/.test(l)));
+  const remembered = result.remembered.map((r) => r.label);
+  assert.ok(remembered.includes('Current location') && result.remembered.every((r) => !r.similar));
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('Ashby: a saved salary is never typed (the currency may differ), only offered to check', async () => {
+  const label = 'What is your target annual salary (gross)?';
+  const page = await open(readFileSync(new URL('ashby-1.html', FIXTURES), 'utf8'));
+  const result = await fillPage(page, null, PROFILE, CV, savedAnswers([[label, '60000']]));
+  const salary = result.fields.find((f) => f.label === label);
+  assert.equal(salary.value, '');
+  assert.deepEqual(result.review, [{ key: salary.key, value: '60000' }]);
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('Ashby: a saved answer that is not salary fills its question by the same text; text a number box refuses is left', async () => {
+  const page = await open(`<form><label for="y">Years of professional experience</label><input id="y" name="years" type="number" required>
+    <button type="submit">Submit</button></form>`);
+  const result = await fillPage(page, null, {}, null, savedAnswers([['Years of professional experience', '3']]));
+  assert.equal(await page.inputValue('#y'), '3');
+  await page.fill('#y', '');
+  const refused = await fillPage(page, null, {}, null, savedAnswers([['Years of professional experience', 'three']]));
+  assert.equal(await page.inputValue('#y'), '');
+  assert.ok(refused.unfilled.includes('Years of professional experience') && result.remembered.length === 1);
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('a saved answer to a search question picks that exact option; one the list does not have stays for the user', async () => {
+  const options = ['Berlin, Germany', 'Bern, Switzerland', 'Berlin, New Hampshire, United States'];
+  for (const [answer, wanted] of [['Berlin, Germany', 'Berlin, Germany'], ['Atlantis', '']]) {
+    const page = await open(`<form>${combo('office', 'Nearest office', options, true)}<button type="submit">Submit</button></form>${TYPEAHEAD}`);
+    const result = await fillPage(page, null, {}, null, savedAnswers([['Nearest office', answer]]));
+    assert.equal(await page.$eval('#office', (el) => el.dataset.picked ?? ''), wanted, answer);
+    assert.equal(result.unfilled.includes('Nearest office'), !wanted);
+    assert.equal(result.remembered.length, wanted ? 1 : 0);
+    assert.equal(await page.evaluate(() => window.__submitted), false);
+    await page.close();
+  }
+});
+
+test('saved essay answers are offered to check, never typed (long text)', async () => {
+  const page = await open(`<form><label for="t">Teach us something!</label><textarea id="t" name="teach" required></textarea>
+    <button type="submit">Submit</button></form>`);
+  const result = await fillPage(page, null, {}, null, savedAnswers([['Teach us something!', 'How B-trees split.']]));
+  assert.equal(await page.inputValue('#t'), '');
+  assert.deepEqual(result.review.map((r) => r.value), ['How B-trees split.']);
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('saved answers never fill equal-opportunity, essay or already answered questions', async () => {
+  const page = await open(`<form>
+    <label for="g">Gender</label><select id="g" required><option value=""></option><option>Woman</option><option>Man</option></select>
+    <label for="w">Why do you want to work here?</label><textarea id="w" name="question_1" required></textarea>
+    <label for="n">Notice period</label><input id="n" value="2 weeks" required>
+    <button type="submit">Submit</button></form>`);
+  const plan = { version: 1, platform: 'greenhouse', posting_url: null, fields: [], for_user: [{ name: 'question_1', label: 'Why do you want to work here?', reason: 'open_ended' }] };
+  const saved = savedAnswers([['Gender', 'Woman'], ['Why do you want to work here?', 'Saved essay'], ['Notice period', '1 month']]);
+  await fillPage(page, plan, {}, null, saved);
+  assert.equal(await page.$eval('#g', (s) => s.value), '');
+  assert.equal(await page.inputValue('#w'), '');
+  assert.equal(await page.inputValue('#n'), '2 weeks');
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('profileKeys lists the fields filled from the profile, and only those', async () => {
+  const page = await open(readFileSync(new URL('lever-1.html', FIXTURES), 'utf8'));
+  const result = await fillPage(page, null, PROFILE, CV, savedAnswers([['Current location', 'London']]));
+  const byKey = new Map(result.fields.map((f) => [f.key, f.label]));
+  const labels = result.profileKeys.map((k) => byKey.get(k));
+  assert.ok(labels.some((l) => /email/i.test(l)), labels.join(' | '));
+  assert.ok(!labels.includes('Current location')); // a saved answer, not a profile value
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+// Stricter reuse (spec FR-5): salary and right-to-work answers depend on the job's country and currency.
+const SPONSOR = 'Will you now or in the future require sponsorship for employment visa status?';
+const AUTHORIZED = 'Are you legally authorized to work in the country for which you are applying?';
+// Two synthetic postings in different countries, asking the very same questions.
+const posting = (country, currency) => `<form><h1>Platform Engineer, ${country}</h1>
+  <label for="first_name">First Name</label><input id="first_name" name="first_name">
+  <label for="question_1">${AUTHORIZED}</label>
+  <select id="question_1" name="question_1" required><option value="">--</option><option value="1">Yes</option><option value="0">No</option></select>
+  <label for="question_2">${SPONSOR}</label>
+  <select id="question_2" name="question_2" required><option value="">--</option><option value="1">Yes</option><option value="0">No</option></select>
+  <label for="question_3">Expected salary (${currency})</label><input id="question_3" name="question_3" required>
+  <label for="question_4">LinkedIn Profile</label><input id="question_4" name="question_4">
+  <button type="submit">Submit application</button></form>`;
+// A plan cached before the rule: the Settings answers planned for both right-to-work questions.
+const oldPlan = (currency) => ({
+  ...GH_PLAN,
+  fields: [
+    { name: 'question_1', label: AUTHORIZED, type: 'single_select', value: 1, option_label: 'Yes' },
+    { name: 'question_2', label: SPONSOR, type: 'single_select', value: 0, option_label: 'No' },
+    { name: 'question_4', label: 'LinkedIn Profile', type: 'short_text', value: 'https://linkedin.com/in/jane' }
+  ],
+  for_user: [{ name: 'question_3', label: `Expected salary (${currency})`, reason: 'no_confident_answer' }]
+});
+
+test('two countries, the same sponsorship wording, an old plan with Settings answers: no right-to-work answer is typed or offered; safe prefill still is', async () => {
+  for (const [country, currency] of [['Germany', 'EUR'], ['United States', 'USD']]) {
+    const page = await open(posting(country, currency));
+    const plan = oldPlan(currency);
+    const result = await fillPage(page, plan, PROFILE, null, applyMemory(plan, [], false));
+    assert.equal(await page.inputValue('#question_1'), '', country);
+    assert.equal(await page.inputValue('#question_2'), '', country);
+    assert.equal(await page.inputValue('#question_3'), '', country);
+    assert.equal(await page.inputValue('#question_4'), 'https://linkedin.com/in/jane'); // a planned, exact answer
+    assert.equal(await page.inputValue('#first_name'), 'Jane');
+    assert.deepEqual(result.review, []); // a global Settings default is not offered as this country's answer
+    assert.deepEqual(result.required, [AUTHORIZED, SPONSOR, `Expected salary (${currency})`]); // left in Needs you
+    assert.equal(await page.evaluate(() => window.__submitted), false);
+    await page.close();
+  }
+});
+
+test('saved answers to the same sponsorship, right-to-work and salary questions from another posting are only offered to check (drafting off)', async () => {
+  const memory = [
+    { id: 1, question_key: normalizeQuestion(SPONSOR), answer: 'No' }, // given on the German posting
+    { id: 2, question_key: normalizeQuestion(AUTHORIZED), answer: 'Yes' },
+    { id: 3, question_key: normalizeQuestion('Expected salary (USD)'), answer: '70000' }
+  ];
+  const page = await open(posting('United States', 'USD'));
+  const plan = oldPlan('USD');
+  Object.assign(plan.for_user[0], { memory_id: 3, memory_match: 'exact' });
+  const result = await fillPage(page, plan, PROFILE, null, applyMemory(plan, memory, false));
+  for (const id of ['#question_1', '#question_2', '#question_3']) assert.equal(await page.inputValue(id), '', id);
+  assert.deepEqual(result.review, [
+    { key: 'name:question_1', value: 'Yes' },
+    { key: 'name:question_2', value: 'No' },
+    { key: 'name:question_3', value: '70000' }
+  ]);
+  assert.deepEqual(result.remembered, []);
+  assert.equal(await page.inputValue('#question_4'), 'https://linkedin.com/in/jane');
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('old similar links: with drafting off never used, not even offered; with it on, salary and right-to-work ones are only offered', async () => {
+  const html = `<form>
+    <label for="question_5">Expected salary (USD)</label><input id="question_5" name="question_5" required>
+    <label for="question_6">Do you have the right to work in the United States?</label>
+    <select id="question_6" name="question_6" required><option value="">--</option><option>Yes</option><option>No</option></select>
+    <label for="question_7">When could you start?</label><input id="question_7" name="question_7" required>
+    <label for="question_8">Notice period</label><input id="question_8" name="question_8" required>
+    <button type="submit">Submit application</button></form>`;
+  const memory = [
+    { id: 1, question_key: 'what are your salary expectations', answer: '65,000 EUR' },
+    { id: 2, question_key: 'do you have the right to work in the uk', answer: 'Yes' },
+    { id: 3, question_key: 'when can you start', answer: 'From March' },
+    { id: 4, question_key: 'notice period', answer: '1 month' }
+  ];
+  const link = (name, label, memory_id, memory_match = 'similar') => ({ name, label, reason: 'no_confident_answer', memory_id, memory_match });
+  const plan = () => ({
+    ...GH_PLAN,
+    fields: [],
+    for_user: [
+      link('question_5', 'Expected salary (USD)', 1),
+      link('question_6', 'Do you have the right to work in the United States?', 2),
+      link('question_7', 'When could you start?', 3),
+      link('question_8', 'Notice period', 4, 'exact')
+    ]
+  });
+  const values = (page) => Promise.all(['#question_5', '#question_6', '#question_7', '#question_8'].map((id) => page.inputValue(id)));
+
+  let page = await open(html);
+  let p = plan();
+  let result = await fillPage(page, p, {}, null, applyMemory(p, memory, false));
+  assert.deepEqual(await values(page), ['', '', '', '1 month']); // only the same question text
+  assert.deepEqual(result.review, []);
+  assert.deepEqual(result.remembered, [{ label: 'Notice period', similar: false }]);
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+
+  page = await open(html);
+  p = plan();
+  result = await fillPage(page, p, {}, null, applyMemory(p, memory, true));
+  assert.deepEqual(await values(page), ['', '', 'From March', '1 month']);
+  assert.deepEqual(result.review, [
+    { key: 'name:question_5', value: '65,000 EUR' },
+    { key: 'name:question_6', value: 'Yes' }
+  ]);
+  assert.deepEqual(result.remembered, [{ label: 'When could you start?', similar: true }, { label: 'Notice period', similar: false }]);
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('a profile value never goes into a short right-to-work field ("Visa city")', async () => {
+  const page = await open(`<form><label for="v">Visa city</label><input id="v"><label for="c">City</label><input id="c">
+    <button type="submit">Submit</button></form>`);
+  await fillPage(page, null, { location: 'London, UK' }, null);
+  assert.equal(await page.inputValue('#v'), '');
+  assert.equal(await page.inputValue('#c'), 'London, UK');
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+// Review of revision 2: a cached plan keeps the field name while the employer rewords the question behind it.
+test('a stale plan: answers planned, drafted or saved for a question the page no longer asks are never typed or offered; unchanged ones still fill', async () => {
+  const yesNo = '<option value="">--</option><option value="1">Yes</option><option value="0">No</option>';
+  const page = await open(`<form>
+    <label for="question_3">LinkedIn Profile</label><input id="question_3" name="question_3">
+    <label for="question_4">Willing to relocate?</label><select id="question_4" name="question_4">${yesNo}</select>
+    <label for="question_7">Expected salary (USD)</label><input id="question_7" name="question_7" required>
+    <label for="question_8">Willing to travel more than 50% of the time?</label><select id="question_8" name="question_8" required>${yesNo}</select>
+    <fieldset aria-required="true"><legend>Are you eligible to work in the United Kingdom?</legend>
+      <input type="radio" id="r1" name="question_9" value="1"><label for="r1">Yes</label>
+      <input type="radio" id="r2" name="question_9" value="0"><label for="r2">No</label></fieldset>
+    <input id="question_11" name="question_11" aria-label="Hourly rate expectation (GBP)">
+    <input id="question_16" name="question_16">
+    <label for="question_12">Why Acme?</label><textarea id="question_12" name="question_12"></textarea>
+    <label for="question_13">What are your salary expectations, and why?</label><textarea id="question_13" name="question_13"></textarea>
+    <label for="question_14">Notice period</label><input id="question_14" name="question_14">
+    <label for="question_15">Expected compensation (EUR)</label><input id="question_15" name="question_15">
+    <button type="submit">Submit application</button></form>`);
+  const planned = (name, label, value, option_label) => ({ name, label, type: option_label ? 'single_select' : 'short_text', value, ...(option_label ? { option_label } : {}) });
+  const plan = {
+    ...GH_PLAN,
+    fields: [
+      planned('question_3', 'LinkedIn Profile', 'https://linkedin.com/in/jane'), // unchanged
+      planned('question_4', 'Willing to relocate?', 1, 'Yes'), // unchanged
+      planned('question_7', 'When can you start?', 'Immediately'), // now a salary question
+      planned('question_8', 'Willing to travel?', 1, 'Yes'), // reworded, not sensitive: still another question
+      planned('question_9', 'Do you have a driving licence?', 1, 'Yes'), // radios, now work eligibility
+      planned('question_11', 'Preferred office', 'London'), // aria label, now a pay question
+      planned('question_16', 'GitHub', 'https://github.com/jane') // no question shown at all: left for the user
+    ],
+    for_user: [
+      { name: 'question_12', label: 'Why Acme?', reason: 'open_ended', draft: 'I like the product.', draft_status: 'generated' },
+      { name: 'question_13', label: 'Tell us about a project you are proud of', reason: 'open_ended', draft: 'B-trees.', draft_status: 'generated' },
+      { name: 'question_14', label: 'Notice period', reason: 'no_confident_answer' },
+      { name: 'question_15', label: 'Earliest start date', reason: 'no_confident_answer' }
+    ]
+  };
+  const memory = [
+    { id: 1, question_key: 'notice period', answer: '1 month' },
+    { id: 2, question_key: 'earliest start date', answer: 'From March' }
+  ];
+  const result = await fillPage(page, plan, {}, null, applyMemory(plan, memory, false));
+  const value = (id) => page.inputValue(`#${id}`);
+  assert.equal(await value('question_3'), 'https://linkedin.com/in/jane');
+  assert.equal(await value('question_4'), '1');
+  assert.equal(await value('question_12'), 'I like the product.');
+  assert.equal(await value('question_14'), '1 month');
+  for (const id of ['question_7', 'question_8', 'question_11', 'question_16', 'question_13', 'question_15']) assert.equal(await value(id), '', id);
+  assert.equal(await page.isChecked('#r1') || (await page.isChecked('#r2')), false);
+  assert.deepEqual(result.review, []); // an answer to another question is not offered either
+  assert.deepEqual(result.drafted, ['Why Acme?']);
+  assert.deepEqual(result.remembered, [{ label: 'Notice period', similar: false }]);
+  assert.deepEqual(result.labels, ['LinkedIn Profile', 'Willing to relocate?', 'Notice period']);
+  for (const label of ['Expected salary (USD)', 'Willing to travel more than 50% of the time?', 'Are you eligible to work in the United Kingdom?']) {
+    assert.ok(result.required.includes(label), label); // left in Needs you
+  }
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('a planned answer to an unchanged "eligible to work" question is not typed either (wording beyond "authorized")', async () => {
+  const label = 'Are you eligible to work in the country for which you are applying?';
+  const page = await open(`<form><label for="question_1">${label}</label>
+    <select id="question_1" name="question_1" required><option value="">--</option><option value="1">Yes</option><option value="0">No</option></select>
+    <button type="submit">Submit</button></form>`);
+  const result = await fillPage(page, { ...GH_PLAN, fields: [{ name: 'question_1', label, type: 'single_select', value: 1, option_label: 'Yes' }], for_user: [] }, {}, null);
+  assert.equal(await page.inputValue('#question_1'), '');
+  assert.deepEqual(result.review, []);
   assert.equal(await page.evaluate(() => window.__submitted), false);
   await page.close();
 });

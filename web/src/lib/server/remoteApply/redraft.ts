@@ -34,7 +34,7 @@ export const redraftDeps = {
 const counts = new Map<number, { total: number; byQuestion: Map<string, number>; until: number }>();
 
 /** Plain text of a PDF CV, as llm_answers.extract_cv_text gives it, or null. */
-async function cvText(cv: { name: string; buffer: Buffer }): Promise<string | null> {
+export async function cvText(cv: { name: string; buffer: Buffer }): Promise<string | null> {
   if (!cv.name.toLowerCase().endsWith('.pdf')) return null; // shortcut: DOCX CVs are not read here yet
   try {
     const pdf = await getDocumentProxy(new Uint8Array(cv.buffer));
@@ -93,7 +93,11 @@ async function jobDescription(platform: string, ident: string, externalId: strin
   }
 }
 
-async function groq(messages: { role: string; content: string }[]): Promise<string> {
+/** One Groq chat call; RemoteError when it is not set up, busy, unreachable or gives no answer. */
+export async function groq(
+  messages: { role: string; content: string }[],
+  { maxTokens = 1000, timeoutMs = 20_000 }: { maxTokens?: number; timeoutMs?: number } = {}
+): Promise<string> {
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) throw new RemoteError(503, 'Redraft is not set up on this server.');
   const model = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
@@ -103,8 +107,8 @@ async function groq(messages: { role: string; content: string }[]): Promise<stri
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       // The same request as llm_answers.draft_open_question_answer: gpt-oss needs low effort to leave room to answer.
-      body: JSON.stringify({ model, temperature: 0.3, max_tokens: 1000, ...(model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {}), messages }),
-      signal: AbortSignal.timeout(20_000)
+      body: JSON.stringify({ model, temperature: 0.3, max_tokens: maxTokens, ...(model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {}), messages }),
+      signal: AbortSignal.timeout(timeoutMs)
     });
   } catch {
     throw new RemoteError(502, 'Could not reach the drafting service. Try again.');

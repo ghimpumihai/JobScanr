@@ -47,7 +47,7 @@ const PLAN = {
 };
 
 /** Records every query; answers per table and operation. */
-function fakeSb({ user = USER, app = APP, count = 0, plan = PLAN, cv = Buffer.from('%PDF'), insertError = null, row = null, saveError = null, markError = null, stale = [], memory = [] } = {}) {
+function fakeSb({ user = USER, app = APP, count = 0, plan = PLAN, cv = Buffer.from('%PDF'), insertError = null, row = null, saveError = null, markError = null, stale = [], memory = [], answers = null } = {}) {
   const log = [];
   const answer = (q) => {
     if (q.table === 'users') return { data: user, error: user ? null : { message: 'x' } };
@@ -56,7 +56,7 @@ function fakeSb({ user = USER, app = APP, count = 0, plan = PLAN, cv = Buffer.fr
       return markError ? { data: null, error: markError } : { data: [{ id: app?.id }] };
     }
     if (q.table === 'application_fill_plans') return { data: plan ? { plan } : null };
-    if (q.table === 'user_answers') return { data: memory, error: null };
+    if (q.table === 'user_answers') return answers ? answers(q) : { data: memory, error: null };
     if (q.table === 'remote_apply_sessions') {
       if (q.op === 'insert') return insertError ? { data: null, error: insertError } : { data: { id: 900 } };
       if (q.op === 'update' && q.filters.some(([k]) => k === '<started_at')) return { data: stale, error: null };
@@ -155,11 +155,11 @@ function fakeWorld({ gotoStatus = 200, pageUrl = 'https://job-boards.greenhouse.
     w.calls.push(['connect', connection]);
     return browser;
   };
-  deps.fill = async (_page, plan, profile, cv) => {
-    w.filled = { plan, profile, cv };
+  deps.fill = async (_page, plan, profile, cv, saved) => {
+    w.filled = { plan, profile, cv, saved };
     const drafted = (plan?.for_user ?? []).filter((q) => q.draft_status === 'generated' && q.draft).map((q) => q.label);
     const remembered = (plan?.for_user ?? []).filter((q) => q.memory_answer).map((q) => ({ label: q.label, similar: q.memory_match === 'similar' }));
-    return { planned: 6, filled: 5, unfilled: ['location'], drafted, remembered, required: w.required ?? [], fields: w.fields ?? [], cvAttached: true, labels: ['Email', 'Gender'] };
+    return { planned: 6, filled: 5, unfilled: ['location'], drafted, remembered: [...remembered, ...(w.remembered ?? [])], required: w.required ?? [], fields: w.fields ?? [], cvAttached: true, labels: ['Email', 'Gender'], profileKeys: w.profileKeys ?? [], review: w.review ?? [] };
   };
   deps.captchaVisible = async () => captcha;
   // The answer panel's writes: refused unless a test sets its own.
@@ -189,7 +189,11 @@ test('start: fills the bare Greenhouse form in a new session and returns the liv
     filled: ['Email', 'Gender'],
     drafts: [],
     fields: [],
-    similar: []
+    similar: [],
+    saved: [],
+    review: [],
+    profileKeys: [],
+    canSuggest: false // USER has drafts off
   });
   const insert = sb.log.find((q) => q.op === 'insert');
   assert.deepEqual(insert.values, { application_id: 55, user_id: 7, provider: 'fake' });
@@ -280,23 +284,35 @@ const MEMORY = [
   { id: 3, question_key: 'notice period', answer: null } // still pending
 ];
 
-test('start: saved answers are read now, by link or by the same question text, and marked when similar', async () => {
-  const sb = fakeSb({ plan: memoryPlan(), memory: MEMORY });
+test('start, drafting off: only the same question text counts; a stored link, similar or not, is never used', async () => {
+  const plan = memoryPlan();
+  plan.for_user[2].memory_answer = 'left in an old plan'; // set only at fill time; a stored one is dropped
+  const sb = fakeSb({ plan, memory: MEMORY });
   const result = await startSession(sb, 'uid-1', 55);
   const [salary, start, notice, why] = world.filled.plan.for_user;
-  assert.equal(salary.memory_answer, '65,000 EUR (edited today)');
+  assert.deepEqual([salary.memory_answer, salary.memory_match], [undefined, 'exact']); // Groq's link: not even offered
   assert.deepEqual([start.memory_answer, start.memory_match], ['From March', 'exact']);
   assert.equal(notice.memory_answer, undefined); // pending: left for the user
   assert.equal(why.memory_answer, undefined); // not a personal-fact question
+  assert.deepEqual([...world.filled.saved], [['what are your salary expectations', '65,000 EUR (edited today)'], ['when can you start', 'From March']]);
+  assert.deepEqual(result.leftForUser, ['Expected salary (EUR)?', 'Notice period?', 'Why Acme?', 'location']);
+  const read = sb.log.find((q) => q.table === 'user_answers');
+  assert.deepEqual(read.filters, [['user_id', 7]]);
+  assert.ok(!JSON.stringify(sb.log.filter((q) => q.op !== 'select')).includes('65,000')); // answers are never written back
+});
+
+test('start, drafting on: saved answers are read now, by link or by the same question text, and marked when similar', async () => {
+  const sb = fakeSb({ user: { ...USER, llm_drafts_enabled: true }, plan: memoryPlan(), memory: MEMORY });
+  const result = await startSession(sb, 'uid-1', 55);
+  const [salary, start] = world.filled.plan.for_user;
+  assert.deepEqual([salary.memory_answer, salary.memory_match], ['65,000 EUR (edited today)', 'similar']);
+  assert.deepEqual([start.memory_answer, start.memory_match], ['From March', 'exact']);
   assert.deepEqual(result.leftForUser, [
     'Expected salary (EUR)? (saved answer to a similar question, please check)',
     'Notice period?',
     'Why Acme?',
     'location'
   ]);
-  const read = sb.log.find((q) => q.table === 'user_answers');
-  assert.deepEqual(read.filters, [['user_id', 7]]);
-  assert.ok(!JSON.stringify(sb.log.filter((q) => q.op !== 'select')).includes('65,000')); // answers are never written back
 });
 
 test('start: a deleted saved answer is left for the user', async () => {
@@ -952,4 +968,144 @@ test('remoteAnswer: a form that navigates away mid-write is reported, and the br
   };
   await assert.rejects(session.answerField(fakeSb({ row: answerRow(630) }), 'uid-1', 630, 'name:a', '1', 'set'), (e) => e.status === 409 && /nothing was typed/.test(e.message));
   assert.equal(world.closed, 1);
+});
+
+
+// fill-fact-answers FR-2: "Remember this answer" saves what the form kept, for the session's owner only.
+/** A user_answers table like Supabase's: maybeSingle gives one row or null; insert and update can fail on demand. */
+function answersTable({ rows = [], insertError = null, updateError = null, selectError = null } = {}) {
+  const t = { rows: rows.map((r) => ({ ...r })), writes: [] };
+  t.reply = (q) => {
+    const where = Object.fromEntries(q.filters);
+    if (q.op === 'select') return selectError ? { data: null, error: selectError } : { data: t.rows.find((r) => r.user_id === where.user_id && r.question_key === where.question_key) ?? null, error: null };
+    t.writes.push(q);
+    if (q.op === 'insert') {
+      if (insertError) return { data: null, error: insertError };
+      t.rows.push({ id: t.rows.length + 1, ...q.values });
+      return { data: null, error: null };
+    }
+    if (updateError) return { data: null, error: updateError };
+    for (const r of t.rows) if (r.user_id === where.user_id && r.question_key === where.question_key) Object.assign(r, q.values);
+    return { data: null, error: null };
+  };
+  return t;
+}
+const readBack = (field) => (deps.write = async (_page, key, value) => (typeof field === 'function' ? field(key, value) : field));
+const remember = (sb, key, value, id = 701) => session.answerField(sb, 'uid-1', id, key, value, 'set', undefined, true);
+
+test('remember: a kept answer is saved for the session owner, then updated in place when answered again', async () => {
+  const t = answersTable();
+  const sb = fakeSb({ row: answerRow(701), answers: t.reply });
+  readBack((key, value) => ({ key, label: 'Notice period?', kind: 'text', value, required: true }));
+  assert.equal((await remember(sb, 'name:notice', ' 1 month ')).memory, 'saved');
+  assert.deepEqual(t.writes[0].values, { user_id: 7, question: 'Notice period?', question_key: 'notice period', answer: '1 month' });
+  assert.equal((await remember(sb, 'name:notice', '2 months')).memory, 'saved');
+  assert.equal(t.writes[1].op, 'update');
+  assert.deepEqual(t.writes[1].filters, [['user_id', 7], ['question_key', 'notice period']]);
+  assert.deepEqual(t.rows.map((r) => [r.user_id, r.answer]), [[7, '2 months']]);
+  // Read back by question key for this user only: another user's same question is never touched.
+  const reads = sb.log.filter((q) => q.table === 'user_answers' && q.op !== 'insert');
+  assert.ok(reads.length === 3 && reads.every((q) => q.filters.some(([k, v]) => k === 'user_id' && v === 7)));
+  assert.ok(!logged.join('\n').includes('month'));
+});
+
+test('remember: a dropdown saves the option the form kept; another user\'s session is refused before anything is saved', async () => {
+  const t = answersTable({ rows: [{ id: 1, user_id: 3, question: 'Office?', question_key: 'office', answer: 'Paris' }] });
+  readBack((key, value) => ({ key, label: 'Office?', kind: 'select', options: ['London', 'Paris'], value, required: true }));
+  assert.equal((await remember(fakeSb({ row: answerRow(702), answers: t.reply }), 'name:office', 'London', 702)).memory, 'saved');
+  assert.deepEqual(t.rows.map((r) => [r.user_id, r.answer]), [[3, 'Paris'], [7, 'London']]); // user 3's answer is theirs
+  const other = { ...answerRow(703), user_id: 3 };
+  await assert.rejects(remember(fakeSb({ row: other, answers: t.reply }), 'name:office', 'Paris', 703), (e) => e.status === 404);
+  assert.equal(t.writes.length, 1);
+});
+
+test('remember: nothing is saved when the write failed, the form did not keep it, or the switch is off', async () => {
+  const t = answersTable();
+  const sb = fakeSb({ row: answerRow(704), answers: t.reply });
+  readBack(null); // the form refused the answer
+  await assert.rejects(remember(sb, 'name:notice', '1 month', 704), (e) => e.status === 409);
+  readBack((key) => ({ key, label: 'Notice period?', kind: 'text', value: '', required: true })); // cleared by the form
+  assert.deepEqual(await remember(sb, 'name:notice', '1 month', 704), { field: { key: 'name:notice', label: 'Notice period?', kind: 'text', value: '', required: true } });
+  readBack((key) => ({ key, label: 'Phone', kind: 'text', value: '+44 7000', required: true })); // reformatted: not what was typed
+  assert.equal((await remember(sb, 'name:phone', '07000', 704)).memory, undefined);
+  readBack((key, value) => ({ key, label: 'Notice period?', kind: 'text', value, required: true }));
+  assert.equal((await session.answerField(sb, 'uid-1', 704, 'name:notice', '1 month', 'set')).memory, undefined); // switch off
+  assert.equal(sb.log.filter((q) => q.table === 'user_answers').length, 0);
+});
+
+test('remember: equal-opportunity, tick, file and essay questions are never saved, whatever the page sends', async () => {
+  const t = answersTable();
+  const plan = { ...PLAN, for_user: [{ name: 'question_4', label: 'Why Acme?', reason: 'open_ended' }] };
+  const sb = fakeSb({ row: answerRow(705), plan, answers: t.reply });
+  for (const field of [
+    { label: 'Gender', kind: 'select', options: ['Woman', 'Man'], value: 'Woman', eeo: true },
+    { label: 'I agree', kind: 'checkbox', value: 'yes' },
+    { label: 'Why Acme?', kind: 'long', value: 'Because.' }
+  ]) {
+    readBack((key) => ({ key, required: true, ...field }));
+    assert.equal((await remember(sb, 'name:x', field.value, 705)).memory, undefined, field.label);
+  }
+  assert.equal(sb.log.filter((q) => q.table === 'user_answers').length, 0);
+});
+
+test('remember: a full list, a too-long answer and a failed save are reported, and the write still counts', async () => {
+  readBack((key, value) => ({ key, label: 'Notice period?', kind: 'text', value, required: true }));
+  const full = answersTable({ insertError: { code: 'P0001', message: 'saved answers cap reached' } });
+  assert.equal((await remember(fakeSb({ row: answerRow(706), answers: full.reply }), 'name:n', '1 month', 706)).memory, 'full');
+  const raced = answersTable({ insertError: { code: '23505', message: 'dup' } });
+  assert.equal((await remember(fakeSb({ row: answerRow(707), answers: raced.reply }), 'name:n', '1 month', 707)).memory, 'saved');
+  assert.equal(raced.writes.at(-1).op, 'update');
+  const broken = answersTable({ insertError: { code: '42501', message: 'denied' } });
+  const result = await remember(fakeSb({ row: answerRow(708), answers: broken.reply }), 'name:n', '1 month', 708);
+  assert.deepEqual([result.field.value, result.memory], ['1 month', 'not_saved']);
+  assert.ok(logged.some((l) => l.includes('42501')) && !logged.join('\n').includes('1 month'));
+  const unread = answersTable({ selectError: { message: 'x' } });
+  assert.equal((await remember(fakeSb({ row: answerRow(709), answers: unread.reply }), 'name:n', '1 month', 709)).memory, 'not_saved');
+  const long = answersTable();
+  assert.equal((await remember(fakeSb({ row: answerRow(710), answers: long.reply }), 'name:n', 'x'.repeat(1001), 710)).memory, 'too_long');
+  assert.equal(long.writes.length, 0);
+});
+
+test('remoteAnswer passes remember=1 through; without it nothing is saved', async () => {
+  const t = answersTable();
+  const sb = fakeSb({ row: answerRow(711), answers: t.reply });
+  readBack((key, value) => ({ key, label: 'Notice period?', kind: 'text', value, required: true }));
+  const locals = { user: { id: 'uid-1' }, supabase: sb };
+  const on = await actions.remoteAnswer({ request: answerForm({ id: '711', key: 'name:n', value: '1 month', remember: '1' }), locals });
+  assert.equal(on.remote.memory, 'saved');
+  const off = await actions.remoteAnswer({ request: answerForm({ id: '711', key: 'name:n', value: '3 weeks' }), locals });
+  assert.equal(off.remote.memory, undefined);
+  assert.deepEqual(t.rows.map((r) => r.answer), ['1 month']);
+});
+
+
+// fill-fact-answers: the fill start hands every current saved answer to the fill, and tells the panel what it can do.
+test('start: every saved answer the user has now goes to the fill by question key; empty ones do not; no Groq call', async () => {
+  const fetched = [];
+  redraftDeps.fetch = async (url) => (fetched.push(url), new Response('', { status: 500 }));
+  const memory = [
+    { id: 1, question_key: 'notice period', answer: '1 month (edited after the plan)' },
+    { id: 2, question_key: 'how did you hear about us', answer: '   ' }
+  ];
+  const sb = fakeSb({ plan: null, memory });
+  await startSession(sb, 'uid-1', 55);
+  assert.deepEqual([...world.filled.saved], [['notice period', '1 month (edited after the plan)']]);
+  assert.deepEqual(sb.log.find((q) => q.table === 'user_answers').filters, [['user_id', 7]]); // this user's answers only
+  assert.deepEqual(fetched, []);
+  // Deleted since: gone from the next fill too.
+  await startSession(fakeSb({ plan: null, memory: [] }), 'uid-1', 55);
+  assert.equal(world.filled.saved.size, 0);
+});
+
+test('start: saved, review and profile lists come back for the panel; canSuggest follows the settings now', async () => {
+  world.remembered = [{ label: 'Current location', similar: false }];
+  world.review = [{ key: 'name:salary', value: '60000' }];
+  world.profileKeys = ['name:email'];
+  process.env.GROQ_API_KEY = 'gsk-test';
+  const on = await startSession(fakeSb({ user: { ...USER, llm_drafts_enabled: true } }), 'uid-1', 55);
+  assert.deepEqual([on.saved, on.review, on.profileKeys, on.canSuggest], [['Current location'], [{ key: 'name:salary', value: '60000' }], ['name:email'], true]);
+  assert.equal((await startSession(fakeSb({ user: { ...USER, llm_drafts_enabled: false } }), 'uid-1', 55)).canSuggest, false);
+  assert.equal((await startSession(fakeSb({ user: { ...USER, llm_drafts_enabled: true, resume_filename: 'cv.docx' } }), 'uid-1', 55)).canSuggest, false);
+  delete process.env.GROQ_API_KEY;
+  assert.equal((await startSession(fakeSb({ user: { ...USER, llm_drafts_enabled: true } }), 'uid-1', 55)).canSuggest, false);
 });

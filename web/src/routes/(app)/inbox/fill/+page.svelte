@@ -26,6 +26,11 @@
     /** The form's fields for the answer panel. */
     fields: FormField[];
     similar: string[];
+    /** fill-fact-answers: filled from the same saved question; saved answers left to check; profile-filled keys. */
+    saved: string[];
+    review: { key: string; value: string }[];
+    profileKeys: string[];
+    canSuggest: boolean;
     /** Phone: answer first, then review the form and submit. Wider screens show both at once. */
     view: 'answer' | 'review';
   };
@@ -73,6 +78,10 @@
       captcha: false,
       fields: r.fields ?? [],
       similar: r.similar ?? [],
+      saved: r.saved ?? [],
+      review: r.review ?? [],
+      profileKeys: r.profileKeys ?? [],
+      canSuggest: Boolean(r.canSuggest),
       view: 'answer'
     };
   };
@@ -133,15 +142,28 @@
 
   // The answer panel's writes. The live view has no phone keyboard (Browserbase), so on a phone every answer goes
   // through here; on a computer it is simply faster than typing through the stream.
-  async function answer(key: string, value: string | string[], query?: string): Promise<FormField> {
+  async function answer(key: string, value: string | string[], query?: string, remember = false) {
     if (ui.step !== 'open') throw new Error('The session has ended.');
     if (data.demo) {
       const f = ui.fields.find((x) => x.key === key)!;
-      return { ...f, value };
+      return { field: { ...f, value }, memory: remember ? ('saved' as const) : undefined };
     }
     const list = Array.isArray(value);
-    const r = await call('remoteAnswer', { id: String(ui.sessionId), key, value, ...(list ? { list: '1' } : {}), ...(query !== undefined ? { query } : {}) });
-    return r.field;
+    const r = await call('remoteAnswer', {
+      id: String(ui.sessionId),
+      key,
+      value,
+      ...(list ? { list: '1' } : {}),
+      ...(query !== undefined ? { query } : {}),
+      ...(remember ? { remember: '1' } : {})
+    });
+    return { field: r.field as FormField, memory: r.memory };
+  }
+  // "Suggest answers from my CV": once per form; the answers come back for the panel to show, never typed.
+  async function suggest(): Promise<{ key: string; value: string }[]> {
+    if (ui.step !== 'open') throw new Error('The session has ended.');
+    if (data.demo) return [{ key: 'id:country', value: 'United Kingdom' }, { key: 'id:loc', value: 'London' }];
+    return (await call('remoteSuggest', { id: String(ui.sessionId) })).suggestions;
   }
   async function search(key: string, text: string): Promise<string[]> {
     if (ui.step !== 'open') throw new Error('The session has ended.');
@@ -241,7 +263,11 @@
     leftForUser: ['Portfolio sample (a file)'],
     filled: ['CV', 'First Name', 'Email'],
     drafts: [{ label: 'Why do you want to work here?', text: 'I have built payment systems for three years and want to do it at scale.' }],
-    similar: ['Salary expectations'],
+    similar: [],
+    saved: ['How did you hear about us?'],
+    review: [{ key: 'name:question_5', value: '60,000 EUR' }],
+    profileKeys: ['name:first_name', 'name:email'],
+    canSuggest: true,
     fields: [
       { key: 'id:country', label: 'Country', kind: 'select', options: ['Romania', 'Spain', 'United Kingdom'], value: '', required: true },
       { key: 'id:loc', label: 'Location (City)', kind: 'search', value: '', required: true },
@@ -251,7 +277,8 @@
       { key: 'name:question_4', label: 'Notice period', kind: 'text', value: '', required: true },
       { key: 'name:first_name', label: 'First Name', kind: 'text', value: 'Jane', required: true },
       { key: 'name:email', label: 'Email', kind: 'text', value: 'jane@example.com', required: true },
-      { key: 'name:question_5', label: 'Salary expectations', kind: 'text', value: '60,000 EUR', required: false },
+      { key: 'name:question_5', label: 'Salary expectations', kind: 'text', value: '', required: true },
+      { key: 'name:question_7', label: 'How did you hear about us?', kind: 'select', options: ['LinkedIn', 'A friend', 'Other'], value: 'LinkedIn', required: true },
       { key: 'name:question_6', label: 'Why do you want to work here?', kind: 'long', value: 'I have built payment systems for three years and want to do it at scale.', required: true },
       { key: 'name:resume', label: 'Resume/CV', kind: 'file', value: 'yes', required: true }
     ] satisfies FormField[]
@@ -350,9 +377,14 @@
             bind:fields={ui.fields}
             leftForUser={ui.leftForUser}
             similar={ui.similar}
+            saved={ui.saved}
+            review={ui.review}
+            profileKeys={ui.profileKeys}
+            canSuggest={ui.canSuggest}
             drafted={ui.drafts.map((d) => d.label)}
             {answer}
             {search}
+            {suggest}
             onbusy={(n) => (writing = n)}
           >
             {#snippet drafts()}
