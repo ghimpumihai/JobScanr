@@ -66,6 +66,8 @@ Decisions made on 2026-11-26:
 2. Questions are kept once per user by normalized text (lower case, punctuation and repeated spaces removed).
 3. At most 200 saved questions per user. Beyond that, new questions are not added and this is logged.
 4. Only the owner can read, answer, edit or delete their questions. The pipeline adds pending ones.
+   (Amended 2026-12-06 by `fill-fact-answers` FR-2: owners also add their own answered questions from the answer
+   panel, capped at 200 by the database.)
 5. Answers are never logged and never sent to Groq or any other third party.
 
 ### FR4: Matching (pipeline, at plan build)
@@ -91,6 +93,8 @@ Decisions made on 2026-11-26:
 4. In the drawer's list, `similar` matches read "<label> (saved answer to a similar question, please check)".
    Exact matches are typed without a note. Pending and unmatched questions stay listed as now.
 5. A question whose saved answer is empty or was deleted is left for the user.
+6. (Amended 2026-12-06 by `fill-fact-answers` FR-5: links are used only with drafting on, otherwise only the same
+   question text; saved answers to salary and right-to-work questions are offered to check, never typed.)
 
 ### FR6: Settings
 1. A "Saved answers" card, shown to remote-fill users, lists pending questions first, then answered ones.
@@ -127,6 +131,7 @@ Unit tests with `httpx.MockTransport` and fake Supabase, no live calls:
 10. A question answered in Settings today is used at the next fill without a plan refresh (exact match).
 11. Settings: answer, edit and delete own questions; another user's rows are not visible or editable; answers over
     1,000 characters are refused; demo mode stores nothing.
-12. Database rules: the owner can read, update and delete own rows; inserting rows is backend-only.
+12. Database rules: the owner can read, update and delete own rows; inserting rows is backend-only. (Amended
+    2026-12-06 by `fill-fact-answers` FR-2: owners may insert their own rows, within the 200 cap.)
 13. `ruff check .`, `ruff format --check .`, `mypy models.py config.py scrapers/`, `pytest tests/` and the web
     checks pass.

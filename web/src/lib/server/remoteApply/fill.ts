@@ -3,6 +3,7 @@
 // control. Works on the page's main frame only, so captcha widgets (always in iframes) are never touched.
 import type { Locator, Page } from 'playwright-core';
 import { DEGREES, PREFER_NOT, type EeoAnswers } from '$lib/eeo';
+import { jurisdiction, rememberable, reviewOnly } from '$lib/remember';
 // Shared with jobs/apply/base.py, so the pipeline and the fill pick the same equal-opportunity option.
 import EEO from '../../../../../jobs/apply/eeo_patterns.json';
 
@@ -93,6 +94,10 @@ export interface FillResult {
   cvAttached: boolean;
   /** Labels of the fields filled for the user (planned, saved answers, profile, CV), never drafts; labels only. */
   labels: string[];
+  /** Keys of the fields filled from the profile (name, email, links, location, education): never saved as answers. */
+  profileKeys: string[];
+  /** Saved answers shown to the user to check, never typed: essays, salary and right-to-work questions (reviewOnly). */
+  review: { key: string; value: string }[];
 }
 
 interface Control {
@@ -162,6 +167,16 @@ const BOTH_NAMES = /first\s*(and|&|\/)\s*last/;
 const OTHER_NAME =
   /company|org|user|preferred|middle|nick|school|reference|legal|different|maiden|former|emergency|name of|major|degree|university|college/;
 
+// "High School Name" and "Year of High School Graduation" (Palantir, Lever) are not the profile's university.
+const HIGH_SCHOOL = /\b(high|secondary)[\s_-]*school\b/;
+// Education asked in an employer's own words. Only such a question's dropdown takes the profile value (a closed list,
+// so the pick is one of its options or nothing); its free-text questions never do. "When do you expect to graduate"
+// asks for a date, not a year, so it is not here.
+const EDUCATION_QUESTION: Partial<Record<StandardKey, RegExp>> = {
+  school: /\bwhich (university|college)\b/,
+  graduation_year: /graduation[\s_-]*year|year[\s_-]*of[\s_-]*graduation/
+};
+
 // First match wins, and each control is used once, so the more specific rules come first. Word boundaries
 // matter: "ethnicity" contains "city" (seen on a real Greenhouse form).
 const STANDARD: [StandardKey, (c: Control) => boolean][] = [
@@ -174,10 +189,10 @@ const STANDARD: [StandardKey, (c: Control) => boolean][] = [
   ['github', (c) => /github/.test(c.text)],
   ['portfolio', (c) => /portfolio|personal (web)?site|\bwebsite\b/.test(c.text)],
   // Greenhouse's education block: School, Degree and Discipline typeaheads, and End date year.
-  ['school', (c) => /\bschools?\b|\buniversit(y|ies)\b/.test(c.text)], // Ashby's has only a "Search schools..." placeholder
-  ['degree', (c) => /\bdegree\b/.test(c.text)],
-  ['field_of_study', (c) => /\bdiscipline\b|field[\s_-]*of[\s_-]*study|\bmajor\b/.test(c.text)],
-  ['graduation_year', (c) => /end[\s_-]*date[\s_-]*year|end-year|graduation[\s_-]*year/.test(c.text)],
+  ['school', (c) => !HIGH_SCHOOL.test(c.text) && /\bschools?\b|\buniversit(y|ies)\b/.test(c.text)], // Ashby's has only a "Search schools..." placeholder
+  ['degree', (c) => !HIGH_SCHOOL.test(c.text) && /\bdegree\b/.test(c.text)],
+  ['field_of_study', (c) => !HIGH_SCHOOL.test(c.text) && /\bdiscipline\b|field[\s_-]*of[\s_-]*study|\bmajor\b/.test(c.text)],
+  ['graduation_year', (c) => !HIGH_SCHOOL.test(c.text) && /end[\s_-]*date[\s_-]*year|end-year|graduation[\s_-]*year|year[\s_-]*of[\s_-]*graduation/.test(c.text)],
   ['location', (c) => /\blocation\b|\bcity\b/.test(c.text)],
   ['full_name', (c) => /\bname\b/.test(c.text) && !/first|last/.test(c.text) && !OTHER_NAME.test(c.text)]
 ];
@@ -199,6 +214,22 @@ function standardValues(profile: FillProfile): Record<StandardKey, string | unde
     field_of_study: profile.education?.field_of_study,
     graduation_year: profile.education?.graduation_year
   };
+}
+
+/**
+ * Index of the location option for the profile's `location` ("London, United Kingdom"), or -1: the options that start
+ * with its city as whole words; when several do, the one that also names every other part. Never guesses between two.
+ */
+export function locationChoice(labels: string[], location: string): number {
+  const [city, ...rest] = location.split(',').map(normalizeQuestion).filter(Boolean);
+  if (!city) return -1;
+  const starts = labels.flatMap((l, i) => {
+    const n = normalizeQuestion(l);
+    return n === city || n.startsWith(`${city} `) ? [i] : [];
+  });
+  if (starts.length <= 1) return starts[0] ?? -1;
+  const named = starts.filter((i) => rest.length && rest.every((part) => ` ${normalizeQuestion(labels[i])} `.includes(` ${part} `)));
+  return named.length === 1 ? named[0] : -1;
 }
 
 /** Other names an ATS list uses for a degree, tried after its label. */
@@ -296,9 +327,13 @@ async function listControls(page: Page): Promise<Control[]> {
         .map((id) => (id ? document.getElementById(id)?.textContent ?? '' : ''));
       const clean = (s: string | null) => (s ?? '').replace(/\s+/g, ' ').replace(/[*✱]/g, '').trim();
       const prompts = [clean([...labels, ...labelledBy].join(' ')), clean(e.getAttribute('aria-label')), clean(e.getAttribute('placeholder'))];
+      // Lever's own questions (cards[...]) carry their question in a div, not a label. For matching only, never in
+      // prompts: the length and equal-opportunity checks keep reading real labels.
+      const card = labels.length ? null : e.closest('.application-question')?.querySelector('.application-label')?.textContent;
       const text = [
         ...labels,
         ...labelledBy,
+        card,
         e.getAttribute('placeholder'),
         e.getAttribute('aria-label'),
         e.getAttribute('autocomplete'),
@@ -654,7 +689,14 @@ async function setValue(
   }
 }
 
-export async function fillPage(page: Page, plan: FillPlan | null, profile: FillProfile, cv: Cv | null): Promise<FillResult> {
+export async function fillPage(
+  page: Page,
+  plan: FillPlan | null,
+  profile: FillProfile,
+  cv: Cv | null,
+  /** The user's saved answers by question key (normalizeQuestion), for questions the plan does not link. */
+  saved: Map<string, string> = new Map()
+): Promise<FillResult> {
   // A script on the form can navigate while we wait or type; every write below first checks the page is still here.
   homes.set(page, new URL(page.url()).origin);
   // Greenhouse renders its inputs on the server: they exist before its scripts arrive, and until then dropdowns
@@ -663,7 +705,7 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
   const shown = async () => (await listControls(page)).filter((c) => c.visible && c.type !== 'hidden' && c.type !== 'submit');
   let controls = await shown();
   const used = new Set<number>();
-  const result: FillResult = { planned: 0, filled: 0, unfilled: [], drafted: [], remembered: [], required: [], fields: [], cvAttached: false, labels: [] };
+  const result: FillResult = { planned: 0, filled: 0, unfilled: [], drafted: [], remembered: [], required: [], fields: [], cvAttached: false, labels: [], profileKeys: [], review: [] };
   const typed: { control: Control; value: string }[] = [];
   // Every field reported filled, by control, so the read-back at the end can take back any the form did not keep.
   const claims: { index: number; label: string; drafted?: boolean }[] = [];
@@ -697,15 +739,32 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
     controls = await shown();
   }
 
+  // A plan can be older than the form: the same field name may now ask something else. Every plan-backed answer
+  // (planned value, draft, saved answer) goes in only while the question the page shows now, read as the panel reads
+  // it (legends, Lever and Ashby groups, aria labels), is the one it was planned for. A field whose question cannot
+  // be read is left for the user.
+  const shownNow = plan ? await readAll(page, planHints(plan)).catch(() => []) : [];
+  const asked = (control: Control) => shownNow.find((e) => e.marks.includes(String(control.index)))?.field.label ?? '';
+  const sameQuestion = (cached: string, control: Control) => {
+    const now = normalizeQuestion(asked(control));
+    const then = normalizeQuestion(cached);
+    return now !== '' && (now === then || (asked(control).length >= LABEL_MAX && then.startsWith(now)));
+  };
+  const sensitive = (cached: string, control?: Control) => jurisdiction(cached) || (control !== undefined && jurisdiction(asked(control)));
+
   // Planned answers (Greenhouse) by field name or id, before the standard matcher can claim the control.
   for (const field of plan?.fields ?? []) {
-    result.planned += 1;
     const control = controls.find(
       (c) =>
         !used.has(c.index) &&
         (c.name === field.name || c.id === field.name) &&
         (c.type !== 'checkbox' || boolish(field.value) || c.value === String(field.value))
     );
+    // Salary and right-to-work answers depend on the job's country and currency, so a Settings default planned for
+    // one (plans made before this rule included) is neither typed nor offered; nor is an answer to a question the
+    // page no longer asks. A saved answer to the very same question is offered to check below.
+    if (sensitive(field.label, control) || (control && !sameQuestion(field.label, control))) continue;
+    result.planned += 1;
     if (control && (await setValue(page, control, field))) {
       used.add(control.index);
       if (control.type === 'radio') for (const c of controls) if (c.type === 'radio' && c.name === control.name) used.add(c.index);
@@ -719,8 +778,9 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
   // reviews and edits them before clicking Submit.
   for (const q of plan?.for_user ?? []) {
     if (q.draft_status !== 'generated' || !q.draft) continue;
-    result.planned += 1;
     const control = controls.find((c) => !used.has(c.index) && (c.name === q.name || c.id === q.name) && freeText(c));
+    if (sensitive(q.label, control) || (control && !sameQuestion(q.label, control))) continue; // the drafter skips these too
+    result.planned += 1;
     if (control && (await setValue(page, control, { value: q.draft }))) {
       used.add(control.index);
       claim(control.index, q.label, true);
@@ -731,13 +791,20 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
 
   // Saved answers (answer memory) go only into their own question's field: text, or a dropdown or radio group when
   // the answer is one of its options. Never a checkbox or file. The user reviews them before clicking Submit.
+  // Salary and right-to-work ones are only offered to check, with the saved answers by question text below.
+  const offered = new Map<string, string>();
   for (const q of plan?.for_user ?? []) {
     if (!q.memory_answer) continue;
-    result.planned += 1;
     const control = controls.find(
       (c) =>
         !used.has(c.index) && (c.name === q.name || c.id === q.name) && (freeText(c) || c.tag === 'select' || c.role === 'combobox' || c.type === 'radio')
     );
+    if (control && !sameQuestion(q.label, control)) continue; // another question now: neither typed nor offered
+    if (sensitive(q.label, control)) {
+      offered.set(normalizeQuestion(q.label), q.memory_answer);
+      continue;
+    }
+    result.planned += 1;
     if (control && (await setValue(page, control, { value: q.memory_answer, option_label: q.memory_answer, labelOnly: true }))) {
       used.add(control.index);
       if (control.type === 'radio') for (const c of controls) if (c.type === 'radio' && c.name === control.name) used.add(c.index);
@@ -788,11 +855,20 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
 
   const values = standardValues(profile);
   const done = new Set<StandardKey>(); // full_name has two rules; fill it once
+  const fromProfile = new Set<string>(); // control tags
   for (const [key, matches] of STANDARD) {
     const value = values[key];
     if (!value || done.has(key)) continue;
     // Never a radio or checkbox: on Ashby an option such as "Primary school or below" would pass for the School field.
-    const control = controls.find((c) => !used.has(c.index) && !['file', 'radio', 'checkbox'].includes(c.type) && standardField(c) && matches(c));
+    const question = EDUCATION_QUESTION[key];
+    const control = controls.find(
+      (c) =>
+        !used.has(c.index) &&
+        !['file', 'radio', 'checkbox'].includes(c.type) &&
+        !jurisdiction(c.text) && // "Visa city" is not where the user lives
+        (standardField(c) || (Boolean(question?.test(c.text)) && (c.role === 'combobox' || c.tag === 'select'))) &&
+        matches(c)
+    );
     if (!control) continue;
     result.planned += 1;
     used.add(control.index);
@@ -802,11 +878,15 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
     const ok =
       dropdown && ['school', 'degree', 'field_of_study', 'graduation_year'].includes(key)
         ? await pickBy(page, control, (labels) => educationChoice(labels, [value, ...(DEGREE_ALIASES[value] ?? [])]), key === 'degree' ? undefined : value)
-        : await setValue(page, control, { value });
+        : dropdown && key === 'location'
+          ? // A location lookup (Greenhouse's "Location (City)") finds nothing for "London, UK": search the city.
+            await pickBy(page, control, (labels) => locationChoice(labels, value), value.split(',')[0].trim())
+          : await setValue(page, control, { value });
     // Greenhouse's typeaheads repeat their label in a placeholder ("Degree Degree"): report it once.
     const label = EDUCATION_LABELS[key] ?? (control.prompts.find(Boolean) || key).replace(/^(.+) \1$/, '$1');
     if (ok) {
       claim(control.index, label);
+      fromProfile.add(String(control.index));
       if (!dropdown) typed.push({ control, value });
     } else {
       result.unfilled.push(label);
@@ -819,6 +899,36 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
     const el = byTag(page, t.control.index);
     if ((await el.inputValue({ timeout: STEP_MS }).catch(() => t.value)) !== '') continue;
     await setValue(page, t.control, { value: t.value });
+  }
+
+  // Saved answers by the same question text, on every platform (Lever and Ashby have no plan), into fields still
+  // empty. Through writeField: a dropdown or radio takes one of its own options or nothing, and every write is read
+  // back. Never equal-opportunity, files or ticks (rememberable), never the plan's essay questions. Essays, salary and
+  // right-to-work questions get the saved answer offered in the panel instead: the currency or country may differ.
+  const memory = new Map([...saved, ...offered]);
+  if (memory.size) {
+    const hints = planHints(plan);
+    const tried = new Set([...result.labels, ...result.unfilled].map(normalizeQuestion));
+    for (const f of await readFields(page, hints).catch(() => [])) {
+      const key = normalizeQuestion(f.label);
+      const answer = memory.get(key);
+      if (!answer || tried.has(key) || !isEmpty(f.value) || !rememberable(f) || openEnded(plan, f.label)) continue;
+      tried.add(key);
+      const choice = f.kind === 'select' || f.kind === 'radio' ? f.options?.[optionChoice(f.options ?? [], answer)] : answer;
+      if (reviewOnly(f) || offered.has(key)) {
+        if (choice !== undefined) result.review.push({ key: f.key, value: choice });
+        continue;
+      }
+      result.planned += 1;
+      const back = choice === undefined ? null : await writeField(page, f.key, choice, hints, f.kind === 'search' ? answer : undefined);
+      if (back && !isEmpty(back.value)) {
+        result.filled += 1;
+        result.labels.push(f.label);
+        result.remembered.push({ label: f.label, similar: false });
+      } else {
+        result.unfilled.push(f.label);
+      }
+    }
   }
 
   // Read back: a field reported filled that the form did not keep (a dropdown that reset, a value cleared) is the
@@ -837,8 +947,35 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
     list.splice(list.indexOf(c.label), 1);
   }
   result.fields = read.map((e) => e.field);
+  result.profileKeys = read.filter((e) => e.marks.some((m) => fromProfile.has(m))).map((e) => e.field.key);
   result.required = result.fields.filter(needsAnswer).map((f) => f.label);
   return result;
+}
+
+/**
+ * Puts the user's current saved answers on the plan's questions (`memory_answer`, set only here, never stored) and
+ * returns every saved answer by question key, for the questions the plan does not list. With drafting off only the
+ * same question text counts: a link the pipeline stored (Groq's "similar" ones included) is not used, even to offer.
+ */
+export function applyMemory(plan: FillPlan | null, memory: { id: number; question_key: string; answer: string | null }[], draftsOn: boolean): Map<string, string> {
+  const answered = memory.filter((m) => typeof m.answer === 'string' && m.answer.trim());
+  const byId = new Map(answered.map((m) => [m.id, m.answer as string]));
+  const byKey = new Map(answered.map((m) => [m.question_key, m.answer as string]));
+  for (const q of plan?.for_user ?? []) {
+    delete q.memory_answer;
+    if (q.reason !== 'no_confident_answer') continue;
+    const linked = draftsOn && q.memory_id != null ? byId.get(q.memory_id) : undefined;
+    if (!linked) q.memory_match = 'exact';
+    const answer = linked ?? byKey.get(normalizeQuestion(q.label));
+    if (answer) q.memory_answer = answer;
+  }
+  return byKey;
+}
+
+/** True for the plan's essay questions (drafts own them): never suggested or saved to answer memory. */
+export function openEnded(plan: FillPlan | null, label: string): boolean {
+  const key = normalizeQuestion(label);
+  return (plan?.for_user ?? []).some((q) => q.reason === 'open_ended' && normalizeQuestion(q.label) === key);
 }
 
 /** Option labels the fill plan knows for its questions, by field name (Greenhouse comboboxes show theirs only when opened). */

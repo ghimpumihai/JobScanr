@@ -5,6 +5,7 @@ import { isSupabaseConfigured } from '$lib/supabase/server';
 import { safeHttpUrl } from '$lib/safeUrl';
 import { answerField, checkSession, DAILY_CAP, isEnabled, RemoteError, startSession, viewSize } from '$lib/server/remoteApply/session';
 import { redraft } from '$lib/server/remoteApply/redraft';
+import { suggestAnswers } from '$lib/server/remoteApply/suggest';
 import { consentToken, hasConsent } from '$lib/server/remoteApply/consent';
 
 // Employers accept applications only with their own API key (#48), so every application is applied to by hand.
@@ -275,8 +276,11 @@ export const actions: Actions = {
     const value = form.get('list') === '1' ? values : (values[0] ?? '');
     const mode = form.get('mode') === 'search' ? 'search' : 'set';
     const query = form.get('query')?.toString(); // a search field's query, when its chosen option is set
-    return remote(request, locals, (sb, id) => answerField(sb, locals.user!.id, id, key, value, mode, query));
+    const remember = form.get('remember') === '1'; // save to answer memory once the form keeps it
+    return remote(request, locals, (sb, id) => answerField(sb, locals.user!.id, id, key, value, mode, query, remember));
   },
+  // "Suggest answers from my CV" (fill-fact-answers): once per session; the answers come back for the user to confirm.
+  remoteSuggest: ({ request, locals }) => remote(request, locals, (sb, id) => suggestAnswers(sb, locals.user!.id, id)),
   // Redraft with a note (#142): `id` is the remote session; the note is sent to Groq once and never stored.
   remoteRedraft: async ({ request, locals }) => {
     const form = await request.clone().formData(); // remote() reads the body for the id

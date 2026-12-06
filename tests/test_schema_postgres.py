@@ -294,3 +294,52 @@ def test_an_open_fill_session_can_still_be_closed_by_its_owner(db):
     finally:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM remote_apply_sessions WHERE id = %s", (row,))
+
+
+# fill-fact-answers: users save their own answers from the answer panel.
+SAVE_ANSWER = "INSERT INTO user_answers (user_id, question, question_key, answer) VALUES (%s, %s, %s, %s)"
+
+
+def test_a_user_may_save_their_own_answer_but_not_another_users(db):
+    conn, ids = db
+    assert run_as(conn, ids["a_auth"], SAVE_ANSWER, (ids["a_user"], "Notice period?", "notice period", "1 month")) == 1
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        run_as(conn, ids["a_auth"], SAVE_ANSWER, (ids["b_user"], "Notice period?", "notice period", "1 month"))
+
+
+def test_saved_answers_keep_their_length_limits(db):
+    conn, ids = db
+    with pytest.raises(psycopg.errors.CheckViolation):
+        run_as(conn, ids["a_auth"], SAVE_ANSWER, (ids["a_user"], "Q", "q", "x" * 1001))
+    with pytest.raises(psycopg.errors.CheckViolation):
+        run_as(conn, ids["a_auth"], SAVE_ANSWER, (ids["a_user"], "q" * 501, "q", "a"))
+
+
+def test_a_user_cannot_set_other_columns_when_saving(db):
+    conn, ids = db
+    sql = "INSERT INTO user_answers (user_id, question, question_key, answer, first_seen_at) VALUES (%s, 'Q', 'q', 'a', NOW())"
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        run_as(conn, ids["a_auth"], sql, (ids["a_user"],))
+
+
+def test_the_saved_answers_cap_is_enforced_for_users_by_the_database(db):
+    conn, ids = db
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO user_answers (user_id, question, question_key) "
+            "SELECT %s, 'Q' || n, 'q' || n FROM generate_series(1, 200) AS n",
+            (ids["a_user"],),
+        )  # the backend is not capped by the trigger
+    try:
+        with pytest.raises(psycopg.errors.RaiseException, match="cap"):
+            run_as(conn, ids["a_auth"], SAVE_ANSWER, (ids["a_user"], "New?", "new", "a"))
+        assert run_as(conn, ids["b_auth"], SAVE_ANSWER, (ids["b_user"], "New?", "new", "a")) == 1  # per user
+        # Another user's 200 rows stay invisible.
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute("SET LOCAL ROLE authenticated")
+            cur.execute("SELECT set_config('request.jwt.claim.sub', %s, true)", (str(ids["b_auth"]),))
+            cur.execute("SELECT count(*) FROM user_answers WHERE user_id = %s", (ids["a_user"],))
+            assert cur.fetchone()[0] == 0
+    finally:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM user_answers WHERE user_id IN (%s, %s)", (ids["a_user"], ids["b_user"]))

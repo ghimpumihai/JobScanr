@@ -4,17 +4,27 @@
   // the server. Labels and options come from the employer's page: shown as text only, never as HTML.
   // Native <select>, not Select.svelte: it needs a change event and type-to-find over long lists (countries), and a
   // phone's own picker is the easiest way through 250 options.
-  import type { Snippet } from 'svelte';
+  // fill-fact-answers: suggestions (from the CV, or a saved answer left to check) are shown in the control but never
+  // put in the form until the user presses Use this or changes them; "Remember this answer" saves what the form kept.
+  import { untrack, type Snippet } from 'svelte';
+  import { rememberable, reviewOnly } from '$lib/remember';
   import type { FormField } from '$lib/server/remoteApply/fill';
 
   type Value = string | string[];
+  type Memory = 'saved' | 'not_saved' | 'full' | 'too_long';
+  type Suggestion = { key: string; value: string };
   let {
     fields = $bindable(),
     leftForUser = [],
     similar = [],
+    saved = [],
+    review = [],
+    profileKeys = [],
     drafted = [],
+    canSuggest = false,
     answer,
     search,
+    suggest,
     drafts,
     onbusy
   }: {
@@ -23,11 +33,21 @@
     leftForUser?: string[];
     /** Labels filled from a saved answer to a similar question. */
     similar?: string[];
+    /** Labels filled from a saved answer to the same question. */
+    saved?: string[];
+    /** Saved answers left to check, not typed: essays, salary and right-to-work questions. */
+    review?: Suggestion[];
+    /** Fields filled from the profile: no "Remember this answer" on them. */
+    profileKeys?: string[];
     /** Labels of questions with an LLM draft typed in. */
     drafted?: string[];
-    /** `query`: for a search field, what was searched for (the form needs it typed again to show the option). */
-    answer: (key: string, value: Value, query?: string) => Promise<FormField>;
+    /** Whether "Suggest answers from my CV" can work for this user (drafts on, a PDF CV). */
+    canSuggest?: boolean;
+    /** `query`: for a search field, what was searched for (the form needs it typed again to show the option).
+     * `remember`: save the answer to answer memory once the form keeps it. */
+    answer: (key: string, value: Value, query?: string, remember?: boolean) => Promise<{ field: FormField; memory?: Memory }>;
     search: (key: string, text: string) => Promise<string[]>;
+    suggest?: () => Promise<Suggestion[]>;
     drafts?: Snippet;
     /** Told how many writes are in flight, so the page can hold its polling meanwhile. */
     onbusy?: (pending: number) => void;
@@ -36,7 +56,9 @@
   const empty = (v: Value) => (Array.isArray(v) ? v.length === 0 : v === '');
   // Grouped once, by the fill's result: a field answered here stays where the user found it. Drafts and saved answers
   // to similar questions are filled but need a look, so they are listed here too.
-  const needsKeys = new Set(fields.filter((f) => (f.required && empty(f.value)) || drafted.includes(f.label) || similar.includes(f.label)).map((f) => f.key));
+  const needsKeys = new Set(
+    fields.filter((f) => (f.required && empty(f.value)) || drafted.includes(f.label) || similar.includes(f.label) || review.some((r) => r.key === f.key)).map((f) => f.key)
+  );
   const needs = $derived(fields.filter((f) => needsKeys.has(f.key)));
   const rest = $derived(fields.filter((f) => !needsKeys.has(f.key)));
   const answered = $derived(needs.filter((f) => !empty(f.value)).length);
@@ -45,7 +67,27 @@
   let status = $state<Record<string, Status>>({});
   let edits = $state<Record<string, Value>>({}); // what the user has typed or picked, until the form takes it
   let found = $state<Record<string, { query: string; options: string[] }>>({}); // a search field's options
+  // Shown in the control until put in the form: from the CV, or a saved answer the user should check first.
+  let suggested = $state<Record<string, { value: string; from: 'cv' | 'saved' }>>({});
+  for (const r of untrack(() => review)) { // once, from the fill: what the user does next is theirs
+    suggested[r.key] = { value: r.value, from: 'saved' };
+    edits[r.key] = r.value;
+  }
+  let remember = $state<Record<string, boolean>>({});
+  let suggesting = $state<'idle' | 'busy' | 'done'>('idle');
+  let suggestNote = $state('');
   let pending = 0;
+
+  const canRemember = (f: FormField) => rememberable(f) && !profileKeys.includes(f.key) && !drafted.includes(f.label);
+  const rememberOn = (f: FormField) => remember[f.key] ?? f.kind !== 'long'; // essays only when asked
+  // The same test the server makes before asking (it decides): an unanswered fact question.
+  const askable = $derived(needs.some((f) => empty(shown(f)) && rememberable(f) && !reviewOnly(f) && !drafted.includes(f.label)));
+  const MEMORY_TEXT: Record<Memory, string> = {
+    saved: ' Saved for next time.',
+    not_saved: ' Not saved for next time.',
+    full: ' Not saved: you have 200 saved answers. Delete some in Settings.',
+    too_long: ' Not saved: answers over 1,000 characters are not kept.'
+  };
 
   const shown = (f: FormField): Value => edits[f.key] ?? f.value;
   const same = (a: Value, b: Value) =>
@@ -61,12 +103,13 @@
     status[f.key] = { kind: 'saving', text: 'Putting it in the form…' };
     onbusy?.(++pending);
     try {
-      const back = await answer(f.key, value, query);
+      const { field: back, memory } = await answer(f.key, value, query, canRemember(f) && rememberOn(f));
       const i = fields.findIndex((x) => x.key === f.key);
       if (i >= 0) fields[i] = back;
       delete edits[f.key];
+      delete suggested[f.key];
       status[f.key] = same(back.value, value) || back.value === '(chosen)'
-        ? { kind: 'ok', text: 'In the form.' }
+        ? { kind: 'ok', text: `In the form.${memory ? MEMORY_TEXT[memory] : ''}` }
         : { kind: 'warn', text: 'The form did not keep this. Check it in the form.' };
     } catch (e) {
       status[f.key] = { kind: 'error', text: (e as Error).message };
@@ -89,6 +132,32 @@
     } catch (e) {
       status[f.key] = { kind: 'error', text: (e as Error).message };
     } finally {
+      onbusy?.(--pending);
+    }
+  }
+
+  // One press per form: the server reads the form, asks Groq once, and the answers come back as suggestions here.
+  async function suggestNow() {
+    if (!suggest || suggesting !== 'idle') return;
+    suggesting = 'busy';
+    suggestNote = 'Looking in your CV…';
+    onbusy?.(++pending);
+    try {
+      let count = 0;
+      for (const s of await suggest()) {
+        const f = fields.find((x) => x.key === s.key);
+        if (!f || !empty(f.value) || s.key in edits) continue; // never over something already answered or typed
+        edits[s.key] = s.value;
+        suggested[s.key] = { value: s.value, from: 'cv' };
+        count += 1;
+      }
+      suggestNote = count
+        ? `${count} suggested from your CV. Check each one, then press Use this.`
+        : 'No suggestions this time. Answer these yourself.';
+    } catch (e) {
+      suggestNote = (e as Error).message;
+    } finally {
+      suggesting = 'done';
       onbusy?.(--pending);
     }
   }
@@ -156,7 +225,25 @@
         <input id={fid} class="input" value={v} maxlength="5000" onchange={(e) => put(f, e.currentTarget.value)} />
       {/if}
     {/if}
+    {#if suggested[f.key] && same(shown(f), suggested[f.key].value)}
+      <div class="sug">
+        <p class="hnote">
+          {#if suggested[f.key].from === 'cv'}Suggested from your CV — check it.{:else}Your saved answer — check it fits this employer{f.kind === 'long' ? '' : ' (currency, country)'}.{/if}
+          {#if f.kind === 'search'} Press Find, then pick the right option.{/if}
+        </p>
+        {#if f.kind !== 'search'}
+          <button class="btn sm" type="button" aria-label="Use this answer for {f.label}" onclick={() => put(f, suggested[f.key].value)}>Use this</button>
+        {/if}
+      </div>
+    {/if}
     {#if similar.includes(f.label)}<p class="hnote">From your saved answer to a similar question. Check it fits.</p>{/if}
+    {#if saved.includes(f.label)}<p class="hnote">From your saved answers.</p>{/if}
+    {#if canRemember(f)}
+      <label class="choice keep">
+        <input type="checkbox" checked={rememberOn(f)} aria-label="Remember this answer to {f.label}" onchange={(e) => (remember[f.key] = e.currentTarget.checked)} />
+        <span aria-hidden="true">Remember this answer</span>
+      </label>
+    {/if}
     {#if drafted.includes(f.label)}<p class="hnote">Drafted from your CV. Edit it here, or Redraft it below.</p>{/if}
     <p class="ast {status[f.key]?.kind ?? ''}" role="status">{status[f.key]?.text ?? ''}</p>
   </div>
@@ -168,6 +255,17 @@
       <h2 id="needs-head" class="hhead"><span class="dot amber" aria-hidden="true"></span>Needs you</h2>
       {#if needs.length}<span class="count">{answered} of {needs.length}</span>{/if}
     </div>
+    {#if canSuggest && suggest && (askable || suggesting !== 'idle')}
+      <div class="suggest">
+        {#if suggesting !== 'done'}
+          <button class="btn sm" type="button" onclick={suggestNow} disabled={suggesting === 'busy'} aria-busy={suggesting === 'busy'}>
+            {#if suggesting === 'busy'}<span class="spin" aria-hidden="true"></span>{/if}
+            <span>{suggesting === 'busy' ? 'Looking in your CV…' : 'Suggest answers from my CV'}</span>
+          </button>
+        {/if}
+        <p class="hnote" role="status">{suggesting === 'idle' ? 'Sends these questions and your CV to Groq once. You check every answer.' : suggestNote}</p>
+      </div>
+    {/if}
     {#each needs as f (f.key)}{@render control(f)}{/each}
     {#if leftForUser.length}
       <p class="hnote">Answer these in the form:</p>
@@ -206,6 +304,10 @@
   .find .btn { min-height: 44px; }
   .found { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
   .found .btn { width: 100%; justify-content: flex-start; white-space: normal; text-align: left; line-height: 1.3; padding: 8px 12px; }
+  .suggest { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+  .sug { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+  .sug .hnote { margin: 0; flex: 1 1 200px; }
+  .keep { min-height: 32px; padding: 2px 0; font-size: 13px; color: #9aa3b2; }
   .ast { margin: 0; min-height: 0; font-size: 13px; line-height: 1.4; color: #9aa3b2; }
   .ast:empty { position: absolute; } /* out of the layout, but still a live region that announces the next status */
   .ast.ok { color: #3ddc97; }

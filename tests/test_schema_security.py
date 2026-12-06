@@ -193,10 +193,18 @@ def test_user_answers_are_owned_and_only_their_answer_can_change():
     assert "answer         TEXT CHECK (answer IS NULL OR char_length(answer) <= 1000)" in SCHEMA
     assert "ALTER TABLE user_answers ENABLE ROW LEVEL SECURITY" in SCHEMA
     policies = re.findall(r'CREATE POLICY "[^"]+" ON user_answers\s+FOR (\w+)', SCHEMA)
-    assert sorted(policies) == ["DELETE", "SELECT", "UPDATE"]  # no INSERT: the pipeline adds questions
+    assert sorted(policies) == ["DELETE", "INSERT", "SELECT", "UPDATE"]  # INSERT: own rows, from the answer panel
     assert "REVOKE ALL ON user_answers FROM anon" in SCHEMA
     assert "REVOKE INSERT, UPDATE, TRUNCATE ON user_answers FROM authenticated" in SCHEMA
     assert "GRANT UPDATE (answer, updated_at) ON user_answers TO authenticated" in SCHEMA
+    assert "GRANT INSERT (user_id, question, question_key, answer) ON user_answers TO authenticated" in SCHEMA
+
+
+def test_saved_answers_users_add_are_capped_by_an_insert_trigger():
+    fn = SCHEMA[SCHEMA.index("CREATE OR REPLACE FUNCTION enforce_user_answers_cap()") :].split("END $$;", 1)[0]
+    assert "pg_advisory_xact_lock" in fn
+    assert ">= 200" in fn
+    assert "BEFORE INSERT ON user_answers" in SCHEMA
 
 
 def test_remote_apply_daily_cap_is_enforced_by_an_insert_trigger():

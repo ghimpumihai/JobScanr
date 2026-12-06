@@ -7,7 +7,8 @@ import { chromium, type Browser, type Page } from 'playwright-core';
 import { MAX_CV_SIZE } from '$lib/cvFile';
 import { safeHttpUrl } from '$lib/safeUrl';
 import { captchaVisible, isConfirmation } from './detect';
-import { fillPage, LeftFormError, normalizeQuestion, planHints, searchField, writeField, type FillPlan, type FillProfile, type FormField } from './fill';
+import { rememberable } from '$lib/remember';
+import { applyMemory, fillPage, LeftFormError, normalizeQuestion, openEnded, planHints, searchField, writeField, type FillPlan, type FillProfile, type FormField } from './fill';
 import { getProvider, isSignedSession, SESSION_SECONDS, signSession, type Connection, type RemoteProvider, type ViewSize } from './provider';
 
 export const DAILY_CAP = 5;
@@ -63,6 +64,14 @@ export interface StartResult {
   fields: FormField[];
   /** Labels filled from a saved answer to a similar question: the user should check them. */
   similar: string[];
+  /** Labels filled from a saved answer to the same question. */
+  saved: string[];
+  /** Saved answers left for the user to check, not typed: essays, salary and right-to-work questions (reviewOnly). */
+  review: { key: string; value: string }[];
+  /** Keys of the fields filled from the profile: the panel offers no "Remember this answer" on them. */
+  profileKeys: string[];
+  /** Whether "Suggest answers from my CV" can work for this user now (drafts on, a PDF CV, Groq set up). */
+  canSuggest: boolean;
 }
 
 // The window is the user's view area, within bounds a form lays out in (a small phone's live view up to a wide laptop).
@@ -80,6 +89,12 @@ export function viewSize(width: unknown, height: unknown): ViewSize | undefined 
 export type SessionState = 'open' | 'submitted' | 'abandoned' | 'expired' | 'error' | 'posting_gone';
 /** What a check reports; `unrecorded`: the employer confirmed it, but marking it Applied failed. */
 export type CheckState = SessionState | 'unrecorded';
+
+export const isPdf = (name: string | null | undefined) => (name ?? '').toLowerCase().endsWith('.pdf');
+
+/** True when "Suggest answers from my CV" can work for this user: drafts on, a PDF CV, and Groq set up on the server. */
+export const canSuggest = (user: { llm_drafts_enabled?: boolean; resume_storage_path?: string | null; resume_filename?: string | null }) =>
+  Boolean(user.llm_drafts_enabled && user.resume_storage_path && isPdf(user.resume_filename ?? user.resume_storage_path) && process.env.GROQ_API_KEY);
 
 export function isEnabled(): boolean {
   return process.env.REMOTE_APPLY_ENABLED === 'true';
@@ -161,17 +176,10 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
   const plan: FillPlan | null = planRow?.plan ?? null;
   // Opting out takes effect now, not at the next plan refresh (#59).
   if (!user.llm_drafts_enabled) for (const q of plan?.for_user ?? []) delete q.draft;
-  // Answer memory: current answers, by the pipeline's link or else by the same question text (also old plans).
+  // Answer memory as it is now: by the pipeline's link (drafting on only) or by the same question text, also for old
+  // plans and for questions no plan lists (Lever and Ashby have none).
   const { data: memory } = await sb.from('user_answers').select('id, question_key, answer').eq('user_id', user.id);
-  const byId = new Map((memory ?? []).map((m) => [m.id, m]));
-  const byKey = new Map((memory ?? []).map((m) => [m.question_key, m]));
-  for (const q of plan?.for_user ?? []) {
-    if (q.reason !== 'no_confident_answer') continue;
-    const linked = q.memory_id != null ? byId.get(q.memory_id) : undefined;
-    const saved = linked ?? byKey.get(normalizeQuestion(q.label));
-    if (!linked) q.memory_match = 'exact';
-    if (typeof saved?.answer === 'string' && saved.answer.trim()) q.memory_answer = saved.answer;
-  }
+  const savedAnswers = applyMemory(plan, memory ?? [], Boolean(user.llm_drafts_enabled));
   const url = formUrl(platform, { url: posting.url, external_id: posting.external_id, ats_identifier: posting.companies?.ats_identifier }, plan);
   if (!url) throw new RemoteError(422, 'This posting has no form page JobScanr can open.');
 
@@ -255,7 +263,7 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
       await finish('error', { error: 'left_ats' });
       throw new RemoteError(502, LEFT_ATS);
     }
-    const result = await deps.fill(page, plan, profile, cv);
+    const result = await deps.fill(page, plan, profile, cv, savedAnswers);
     const captcha = await deps.captchaVisible(page);
     await sb
       .from('remote_apply_sessions')
@@ -286,7 +294,20 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
     const leftForUser = unique.filter(({ label }) => !shown.has(normalizeQuestion(label))).map((e) => e.text);
     const drafts = (plan?.for_user ?? []).flatMap((q) => (q.draft && result.drafted.includes(q.label) ? [{ label: q.label, text: q.draft }] : []));
     const similar = result.remembered.filter((r) => r.similar).map((r) => r.label);
-    return { sessionId: row.id, liveViewUrl, leftForUser, filled: result.labels, drafts, fields: result.fields, similar };
+    const saved = result.remembered.filter((r) => !r.similar).map((r) => r.label);
+    return {
+      sessionId: row.id,
+      liveViewUrl,
+      leftForUser,
+      filled: result.labels,
+      drafts,
+      fields: result.fields,
+      similar,
+      saved,
+      review: result.review ?? [],
+      profileKeys: result.profileKeys ?? [],
+      canSuggest: canSuggest(user)
+    };
   } catch (e) {
     if (e instanceof RemoteError) throw e;
     if (e instanceof LeftFormError) {
@@ -417,9 +438,15 @@ const NOT_TYPED = 'The form is no longer open in the live view, so nothing was t
 // overlap, so move to a lock in the database if the trial grows beyond one instance (as redraft.ts's counters).
 const writing = new Map<number, Promise<unknown>>();
 
+/** What became of "Remember this answer": saved, or why not (the answer is in the form either way). */
+export type MemoryResult = 'saved' | 'not_saved' | 'full' | 'too_long';
+const MAX_MEMORY_ANSWER = 1000; // user_answers.answer's own limit
+
 /**
  * Puts one answer from the answer panel into the remote form (`set`), or types a search and returns the options the
- * form shows (`search`). The value is never logged or stored. Writes for one session run one after the other.
+ * form shows (`search`). The value is never logged. With `remember`, an answer the form kept is saved to the user's
+ * answer memory (fill-fact-answers FR-2), never an equal-opportunity, file, tick or essay one. Writes for one session
+ * run one after the other.
  */
 export async function answerField(
   sb: SupabaseClient,
@@ -429,14 +456,15 @@ export async function answerField(
   value: string | string[],
   mode: 'set' | 'search',
   /** A search field's query, typed again when its chosen option is set. */
-  query?: string
-): Promise<{ field: FormField } | { options: string[] }> {
+  query?: string,
+  remember = false
+): Promise<{ field: FormField; memory?: MemoryResult } | { options: string[] }> {
   if (!isEnabled()) throw new RemoteError(503, 'Fill it for me is switched off.');
   if (!key || key.length > MAX_KEY) throw new RemoteError(400, 'Unknown question.');
   const values = Array.isArray(value) ? value : [value];
   if (values.length > MAX_VALUES || [...values, query ?? ''].some((v) => v.length > MAX_ANSWER)) throw new RemoteError(400, `Keep the answer to ${MAX_ANSWER} characters.`);
 
-  return onFormPage(sb, authUserId, sessionId, NOT_TYPED, async (page, hints) => {
+  const written = await onFormPage(sb, authUserId, sessionId, NOT_TYPED, async (page, { hints, plan, userId }) => {
     if (mode === 'search') {
       const options = await deps.search(page, key, values[0] ?? '', hints);
       if (!options) throw new RemoteError(409, 'That question changed. Answer it in the form.');
@@ -444,26 +472,62 @@ export async function answerField(
     }
     const field = await deps.write(page, key, value, hints, query);
     if (!field) throw new RemoteError(409, 'JobScanr could not put that answer in. Answer it in the form.');
-    return { field };
+    return { field, plan, userId };
   });
+  if ('options' in written) return written;
+  const { field, plan, userId } = written;
+  // Only what the form kept, exactly: a value it changed or dropped is not the user's answer to remember.
+  const kept = typeof value === 'string' && value.trim() !== '' && typeof field.value === 'string' && field.value.trim() === value.trim();
+  if (!remember || !kept || !rememberable(field) || openEnded(plan, field.label)) return { field };
+  return { field, memory: await saveAnswer(sb, userId, field.label, value.trim()) };
+}
+
+/** Saves one answer under its question's key for `userId` (users.id): updates the saved one, or adds it. Never throws. */
+async function saveAnswer(sb: SupabaseClient, userId: number, label: string, answer: string): Promise<MemoryResult> {
+  if (answer.length > MAX_MEMORY_ANSWER) return 'too_long';
+  const question = label.slice(0, 500);
+  const questionKey = normalizeQuestion(question);
+  if (!questionKey) return 'not_saved';
+  const update = async () => {
+    const { error } = await sb
+      .from('user_answers')
+      .update({ answer, updated_at: deps.now().toISOString() })
+      .eq('user_id', userId)
+      .eq('question_key', questionKey);
+    return error ? 'not_saved' : 'saved';
+  };
+  try {
+    const { data: existing, error } = await sb.from('user_answers').select('id').eq('user_id', userId).eq('question_key', questionKey).maybeSingle();
+    if (error) return 'not_saved';
+    if (existing) return await update();
+    const { error: insertError } = await sb.from('user_answers').insert({ user_id: userId, question, question_key: questionKey, answer });
+    if (!insertError) return 'saved';
+    if (insertError.code === 'P0001') return 'full'; // the database's 200-answer cap (db/schema.sql)
+    if (insertError.code === '23505') return await update(); // saved meanwhile by a parallel answer
+    console.error('Saving an answer failed:', insertError.code ?? 'unknown'); // the code only, never the answer
+    return 'not_saved';
+  } catch {
+    return 'not_saved';
+  }
 }
 
 /**
  * Runs `act` on the session's remote page, one at a time per session, only while the page is on the ATS form host.
  * `left`: the message when the user has left the form.
  */
-async function onFormPage<T>(
+export async function onFormPage<T>(
   sb: SupabaseClient,
   authUserId: string,
   sessionId: number,
   left: string,
-  act: (page: Page, hints: Record<string, string[]>) => Promise<T>
+  act: (page: Page, ctx: { hints: Record<string, string[]>; plan: FillPlan | null; userId: number }) => Promise<T>
 ): Promise<T> {
   const { data: user } = await sb.from('users').select('id').eq('auth_user_id', authUserId).single();
   if (!user) throw new RemoteError(500, 'Could not load your profile.');
   const { row, platform } = await openSession(sb, user.id, sessionId);
   const { data: planRow } = await sb.from('application_fill_plans').select('plan').eq('application_id', row.application_id).maybeSingle();
-  const hints = planHints(planRow?.plan ?? null);
+  const plan: FillPlan | null = planRow?.plan ?? null;
+  const hints = planHints(plan);
 
   const run = (writing.get(row.id) ?? Promise.resolve()).catch(() => {}).then(async () => {
     const connection = await deps
@@ -476,7 +540,7 @@ async function onFormPage<T>(
       const page = await firstPage(browser);
       // The user drives the live view and may have left the form; JobScanr acts only on the ATS form host.
       if (!onFormHost(page.url(), platform)) throw new RemoteError(409, left);
-      return await act(page, hints);
+      return await act(page, { hints, plan, userId: user.id });
     } catch (e) {
       if (e instanceof RemoteError) throw e;
       if (e instanceof LeftFormError) throw new RemoteError(409, left);

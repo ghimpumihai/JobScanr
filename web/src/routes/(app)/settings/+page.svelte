@@ -303,6 +303,10 @@
                   <Select name="requiresSponsorship" value={profile?.requires_sponsorship ?? ''} options={[{ value: '', label: 'Not set' }, { value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }]} />
                 </label>
               </div>
+              <p class="help">
+                Fill it for me never types these two into a form: the answer depends on the job’s country, so you answer
+                each form’s work-permit, visa and salary questions yourself.
+              </p>
             </div>
             <div class="block">
               <h3 class="lbl" style="margin: 0">Education</h3>
@@ -367,7 +371,9 @@
           <h2>Saved answers</h2>
           <p class="panel-lead">
             Questions only you can answer, collected from the forms Fill it for me opens. Answer once; Fill it for me types the
-            answer into every form that asks the same thing, and you check it before submitting. Answers stay in JobScanr.
+            answer into every form that asks the same question, and you check it before submitting. Salary, visa and
+            work-permit answers are only shown for you to check and put in, because currency and country differ between
+            jobs. With drafted answers on, answers to questions Groq judged similar are used too. Answers stay in JobScanr.
           </p>
           <div style="margin-top: 20px; display: flex; flex-direction: column">
             {#each data.answers ?? [] as a (a.id)}
@@ -401,7 +407,10 @@
                 <span class="help" style="display: block; margin-top: 6px">
                   Questions like “Why do you want to join?” get a short draft typed into the form. To write it, your CV text, the job
                   description and any note you add to a draft go to Groq, an AI provider. Drafts can be wrong, so check every one.
-                  Turning this off stops drafts at once.
+                  It also turns on “Suggest answers from my CV” in Fill it for me: when you press it, the form’s unanswered fact
+                  questions, your CV text, location and education go to Groq once, and you check every suggestion before it goes
+                  in. Saved answers to questions Groq judged similar are used only while this is on. Drafts, redrafts and suggestions
+                  share Groq’s free daily allowance. Turning this off stops all of them at once.
                 </span>
               </span>
               <input class="switch" type="checkbox" role="switch" bind:checked={drafts} />

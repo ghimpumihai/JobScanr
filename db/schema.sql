@@ -315,8 +315,9 @@ CREATE POLICY "remote_apply_sessions_update_own" ON remote_apply_sessions
         AND application_id IN (SELECT a.id FROM applications a WHERE a.user_id = remote_apply_sessions.user_id)
     );
 
--- Answer memory: own rows only. No insert policy (the pipeline adds questions); the column grant below limits
--- updates to the answer, so a user cannot rename a question or move it to another user.
+-- Answer memory: own rows only. The pipeline adds pending questions; a user adds their own from the answer panel
+-- (fill-fact-answers), capped by the trigger below. The column grants below limit updates to the answer, so a user
+-- cannot rename a question or move it to another user.
 DROP POLICY IF EXISTS "user_answers_select_own" ON user_answers;
 CREATE POLICY "user_answers_select_own" ON user_answers
     FOR SELECT TO authenticated
@@ -326,6 +327,11 @@ DROP POLICY IF EXISTS "user_answers_update_own" ON user_answers;
 CREATE POLICY "user_answers_update_own" ON user_answers
     FOR UPDATE TO authenticated
     USING (user_id IN (SELECT id FROM users WHERE auth_user_id = auth.uid()))
+    WITH CHECK (user_id IN (SELECT id FROM users WHERE auth_user_id = auth.uid()));
+
+DROP POLICY IF EXISTS "user_answers_insert_own" ON user_answers;
+CREATE POLICY "user_answers_insert_own" ON user_answers
+    FOR INSERT TO authenticated
     WITH CHECK (user_id IN (SELECT id FROM users WHERE auth_user_id = auth.uid()));
 
 DROP POLICY IF EXISTS "user_answers_delete_own" ON user_answers;
@@ -474,6 +480,7 @@ BEGIN
             'GRANT UPDATE (provider_session_id, provider_session_sig, status, fields_planned, fields_filled, fields_unfilled, fields_changed_by_user, captcha_seen, error, ended_at) ON remote_apply_sessions TO authenticated',
             'REVOKE INSERT, UPDATE, TRUNCATE ON user_answers FROM authenticated',
             'GRANT UPDATE (answer, updated_at) ON user_answers TO authenticated',
+            'GRANT INSERT (user_id, question, question_key, answer) ON user_answers TO authenticated',
             -- users: an allow-list of what Settings writes, so a column added to users later is not user-writable
             -- by default (email, auth_user_id, gdpr_consent_at, max_apps_per_company and the rest are the backend's).
             -- The trigger below still bounds resume_storage_path, auto_apply_mode and max_daily_applications.
@@ -524,6 +531,26 @@ DROP TRIGGER IF EXISTS remote_apply_daily_cap ON remote_apply_sessions;
 CREATE TRIGGER remote_apply_daily_cap
     BEFORE INSERT ON remote_apply_sessions
     FOR EACH ROW EXECUTE FUNCTION enforce_remote_apply_daily_cap();
+
+-- Answer memory cap for rows users add themselves (MEMORY_CAP in jobs/apply/fill_plan.py, which the pipeline
+-- checks on its own): inserts are serialized per user and counted again, as the daily cap above. The web app turns
+-- this error (code P0001) into "not saved, the list is full".
+CREATE OR REPLACE FUNCTION enforce_user_answers_cap() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF (current_user = 'authenticated' OR auth.role() = 'authenticated') THEN
+        PERFORM pg_advisory_xact_lock(hashtext('user_answers_cap'), NEW.user_id::int);
+        IF (SELECT count(*) FROM user_answers WHERE user_id = NEW.user_id) >= 200 THEN
+            RAISE EXCEPTION 'saved answers cap reached' USING ERRCODE = 'P0001';
+        END IF;
+    END IF;
+    RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS user_answers_cap ON user_answers;
+CREATE TRIGGER user_answers_cap
+    BEFORE INSERT ON user_answers
+    FOR EACH ROW EXECUTE FUNCTION enforce_user_answers_cap();
 
 -- users: the fill-plan step downloads users.resume_storage_path with the service-role key (which bypasses
 -- storage RLS), so a user may only point it at their own folder in the resumes bucket. Users can update their
