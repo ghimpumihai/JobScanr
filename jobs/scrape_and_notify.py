@@ -204,8 +204,12 @@ async def run_pipeline(args) -> int:
         try:
             active_users = queries.get_active_users()
         except Exception as e:
-            logger.debug("Could not fetch active users from DB, falling back to profile.json: %s", e)
+            # Falling back to profile.json here would scrape with the operator's filters only and skip every user's
+            # matches behind a green run (#174). Type name only: driver error text can carry row values.
+            logger.error("Could not load active users (%s); aborting before the scrape.", type(e).__name__)
+            return 1
 
+    # A lookup that worked but found no active users is the single-user setup: match profile.json for DIGEST_EMAIL.
     if not active_users:
         active_users = [
             {
