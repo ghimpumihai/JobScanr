@@ -7,9 +7,9 @@ import { extractText, getDocumentProxy } from 'unpdf';
 import { MAX_CV_SIZE } from '$lib/cvFile';
 import { fetchDescription } from '../description';
 import PROMPT from '../../../../../jobs/apply/draft_prompt.json';
-import { typeAnswer, type FillPlan } from './fill';
-import { isSignedSession, SESSION_SECONDS } from './provider';
-import { deps, firstPage, isEnabled, onFormHost, RemoteError } from './session';
+import { needsAnswer, planHints, typeAnswer, type FillPlan, type FormField } from './fill';
+import { SESSION_SECONDS } from './provider';
+import { deps, firstPage, isEnabled, onFormHost, openSession, RemoteError } from './session';
 
 export const PER_QUESTION = 3;
 export const PER_SESSION = 10; // with DAILY_CAP sessions, at most 50 Groq calls per user per day
@@ -121,7 +121,7 @@ export async function redraft(
   sessionId: number,
   label: string,
   note: string
-): Promise<{ draft: string; leftForUser: string[] }> {
+): Promise<{ draft: string; leftForUser: string[]; fields: FormField[] }> {
   if (!isEnabled()) throw new RemoteError(503, 'Fill it for me is switched off.');
   if (!label || label.length > 500) throw new RemoteError(400, 'Unknown question.');
   if (note.length > MAX_NOTE) throw new RemoteError(400, `Keep the note to ${MAX_NOTE} characters.`);
@@ -134,14 +134,7 @@ export async function redraft(
   if (!user) throw new RemoteError(500, 'Could not load your profile.');
   if (!user.llm_drafts_enabled) throw new RemoteError(403, 'Turn on drafted answers in Settings first.');
 
-  const { data: row } = await sb
-    .from('remote_apply_sessions')
-    .select('id, user_id, status, provider, provider_session_id, provider_session_sig, started_at, application_id, applications!inner(job_postings!inner(external_id, companies!inner(ats_platform, ats_identifier)))')
-    .eq('id', sessionId)
-    .single();
-  if (!row || row.user_id !== user.id) throw new RemoteError(404, 'Session not found.');
-  const tooOld = deps.now().getTime() - new Date(row.started_at).getTime() > SESSION_SECONDS * 1000;
-  if (row.status !== 'open' || tooOld || !isSignedSession(row)) throw new RemoteError(409, 'This fill session has ended.');
+  const { row, posting } = await openSession(sb, user.id, sessionId);
 
   const { data: planRow } = await sb.from('application_fill_plans').select('plan').eq('application_id', row.application_id).maybeSingle();
   // Only the open-ended questions the pipeline drafts: never a fact, equal-opportunity or saved-answer field.
@@ -161,7 +154,6 @@ export async function redraft(
   count.total += 1;
   count.byQuestion.set(label, (count.byQuestion.get(label) ?? 0) + 1);
   counts.set(row.id, count);
-  const posting: any = (row.applications as any)?.job_postings; // nested join rows are untyped
   let spent = false;
   let content: string;
   let connection: Awaited<ReturnType<ReturnType<typeof deps.provider>['connection']>>;
@@ -199,9 +191,9 @@ export async function redraft(
     const page = await firstPage(browser);
     // The user drives the live view and may have left the form; a draft is typed only on the ATS form host.
     if (!onFormHost(page.url(), posting?.companies?.ats_platform ?? '')) throw new RemoteError(409, 'The form is no longer open in the live view, so nothing was typed.');
-    const leftForUser = await redraftDeps.typeAnswer(page, entry.name, draft);
-    if (!leftForUser) throw new RemoteError(409, 'That question is no longer on the form.');
-    return { draft, leftForUser };
+    const fields = await redraftDeps.typeAnswer(page, entry.name, draft, planHints(planRow?.plan ?? null));
+    if (!fields) throw new RemoteError(409, 'That question is no longer on the form.');
+    return { draft, leftForUser: fields.filter(needsAnswer).map((f) => f.label), fields };
   } finally {
     await browser.close().catch(() => {}); // disconnects; the live view keeps the session
   }

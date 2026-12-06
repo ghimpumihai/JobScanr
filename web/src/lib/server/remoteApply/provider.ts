@@ -10,9 +10,16 @@ export interface Connection {
   headers?: Record<string, string>;
 }
 
+/** The browser window's size in CSS pixels: the user's view area, so the live view shows the page at 1:1. */
+export interface ViewSize {
+  width: number;
+  height: number;
+}
+
 export interface RemoteProvider {
   readonly name: ProviderName;
-  create(): Promise<{ id: string; connection: Connection }>;
+  /** `size` sets the window where the provider takes it at creation; startSession also sizes the page itself. */
+  create(size?: ViewSize): Promise<{ id: string; connection: Connection }>;
   /** How to reconnect to a running session, or null when it has ended. */
   connection(id: string): Promise<Connection | null>;
   /** Short-lived URL of the interactive live view; never stored or logged. */
@@ -47,12 +54,16 @@ export function browserbase(fetchImpl?: BrowserbaseFetch): RemoteProvider {
   const recordingOff = process.env.REMOTE_APPLY_ALLOW_RECORDING !== 'true';
   return {
     name: 'browserbase',
-    async create() {
+    async create(size) {
+      const browserSettings = { ...(recordingOff ? { recordSession: false, logSession: false } : {}), ...(size ? { viewport: size } : {}) };
       const s = await bb.sessions.create({
         projectId,
         keepAlive: true, // survives the disconnect between server actions
+        // Frankfurt, not the default Oregon: the users and the roles are in Europe, and every scroll, frame and answer
+        // write is a round trip to this browser (the live view lagged badly from Romania).
+        region: 'eu-central-1',
         api_timeout: PROVIDER_SECONDS,
-        ...(recordingOff ? { browserSettings: { recordSession: false, logSession: false } } : {})
+        ...(Object.keys(browserSettings).length ? { browserSettings } : {})
       });
       return { id: s.id, connection: { url: s.connectUrl } };
     },

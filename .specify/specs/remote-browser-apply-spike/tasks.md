@@ -195,6 +195,9 @@ the drawer's iframe.
       about 1–1.5 minutes from opening Fill it for me to clicking Submit. Original text:
       Pilot on production: ≤ 5 opted-in users, cap 5 per day, 2 weeks, kill script tested once
       at the start. Collect time to submit and the employer-response comparison.
+  - 2026-12-05: the owner reported the live view as laggy, too small, missing dropdowns and unusable on a phone.
+    The pilot continues on the answer panel and phone flow of `remote-fill-answer-panel` (its spec §5.2 live check);
+    applications made through it count here.
 - [ ] Task 7.5: **Gate check**: time to submit and parity (spec §5.2).
 
 ## Phase 8: Report & Verification

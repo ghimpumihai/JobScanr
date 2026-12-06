@@ -110,6 +110,9 @@ def test_build_plan_classifies_long_labels_by_question_type():
         ("question_2", "no_confident_answer"),  # reaches answer memory now
         ("question_3", "open_ended"),
     ]
+    # The answer panel offers a dropdown's options; free text has none (remote-fill-answer-panel).
+    assert plan["for_user"][0]["options"] == ["Citizen of Cuba"]
+    assert "options" not in plan["for_user"][1]
 
 
 def test_build_plan_keeps_equal_opportunity_questions_out_of_the_plan():

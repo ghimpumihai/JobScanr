@@ -7,7 +7,7 @@ import { chromium } from 'playwright-core';
 import { createServer } from 'vite';
 
 const vite = await createServer({ server: { middlewareMode: true, ws: false }, logLevel: 'error' });
-const { fillPage, eeoChoice, educationChoice, typeAnswer } = await vite.ssrLoadModule('/src/lib/server/remoteApply/fill.ts');
+const { fillPage, eeoChoice, educationChoice, typeAnswer, optionChoice, readFields, writeField, searchField, scrollForm, LeftFormError } = await vite.ssrLoadModule('/src/lib/server/remoteApply/fill.ts');
 const { captchaVisible, isConfirmation } = await vite.ssrLoadModule('/src/lib/server/remoteApply/detect.ts');
 
 let browser;
@@ -394,12 +394,15 @@ test('fields re-rendered after the CV upload are found again and filled', async 
 
 // Saved real apply pages (Task 3.4): every one must expose the standard fields and take the CV.
 const FIXTURES = new URL('./fixtures/apply/', import.meta.url);
+const REQUIRED_EMPTY = JSON.parse(readFileSync(new URL('required-empty.json', FIXTURES), 'utf8'));
 for (const file of existsSync(FIXTURES) ? readdirSync(FIXTURES).filter((f) => f.endsWith('.html')) : []) {
   test(`saved page ${file}: standard fields and CV fill, nothing submitted`, async () => {
     const page = await open(readFileSync(new URL(file, FIXTURES), 'utf8'));
     const result = await fillPage(page, null, PROFILE, CV);
     assert.ok(result.filled >= 3, `only ${result.filled} field(s) filled: ${result.unfilled.join(', ')}`);
     assert.equal(result.cvAttached, true);
+    // Required fields still empty, as listed before the answer panel's read-back replaced requiredEmpty.
+    assert.deepEqual(result.required, REQUIRED_EMPTY[file]);
     assert.equal(await page.evaluate(() => window.__submitted), false);
     await page.close();
   });
@@ -519,7 +522,11 @@ test('equal-opportunity selects: decline unless an answer is saved, the saved on
   assert.equal(await shown('eeo[race]'), 'Decline to self-identify');
   assert.equal(await shown('eeo[veteran]'), 'I decline to self-identify for protected veteran status');
   assert.equal(await shown('eeo[disability]'), 'I do not want to answer');
-  assert.ok(!JSON.stringify(result).includes('Female')); // the answer itself is never reported
+  // The answer itself is never reported, except in the read-back fields shown to the owner, where it is flagged.
+  const { fields, ...reported } = result;
+  assert.ok(!JSON.stringify(reported).includes('Female'));
+  assert.ok(fields.filter((f) => /gender|race|veteran|disability/i.test(f.label)).every((f) => f.eeo === true));
+  assert.equal(fields.find((f) => f.key === 'name:eeo[gender]')?.value, 'Female');
   assert.equal(await page.evaluate(() => window.__submitted), false);
   await page.close();
 });
@@ -584,7 +591,11 @@ test('typeAnswer types into its own free-text field and re-runs the required che
     <label for="question_4">Why Acme?</label><textarea id="question_4" name="question_4" required>Old draft</textarea>
     <label for="question_5">Pick</label><select id="question_5" name="question_5" required><option value=""></option><option>A</option></select>
     <button type="submit">Submit</button></form>`);
-  assert.deepEqual(await typeAnswer(page, 'question_4', 'New draft.'), ['Pick']);
+  const fields = await typeAnswer(page, 'question_4', 'New draft.');
+  assert.deepEqual(fields.map((f) => [f.key, f.kind, f.value, f.required]), [
+    ['name:question_4', 'long', 'New draft.', true],
+    ['name:question_5', 'select', '', true]
+  ]);
   assert.equal(await page.inputValue('#question_4'), 'New draft.');
   assert.equal(await typeAnswer(page, 'question_5', 'x'), null); // not free text
   assert.equal(await typeAnswer(page, 'question_9', 'x'), null); // not on the page
@@ -616,4 +627,226 @@ test('a form that navigates to another site mid-fill gets no CV and no typing th
   assert.equal(await page.$eval('#resume', (el) => el.files.length), 0);
   assert.equal(await page.inputValue('#first_name'), '');
   await page.close();
+});
+
+test('optionChoice: exact first, else one whole-word prefix; never two, never a bare number (answer panel)', () => {
+  const yes = ['Yes, I am authorized', 'No', 'Yesterday'];
+  assert.equal(optionChoice(yes, 'yes'), 0);
+  assert.equal(optionChoice(['Yes', 'Yes, I am authorized'], 'Yes'), 0); // exact wins
+  assert.equal(optionChoice(['Yes, now', 'Yes, later'], 'Yes'), -1); // two candidates
+  assert.equal(optionChoice(['Yesterday'], 'Yes'), -1);
+  assert.equal(optionChoice(['  no. '], 'NO'), 0); // case, spaces and punctuation aside
+  assert.equal(optionChoice(['3-5', '5+'], '3'), -1);
+  assert.equal(optionChoice(['A'], ''), -1);
+  assert.equal(optionChoice([], 'A'), -1);
+});
+
+test('planned answers fill radio groups and prefix-named options; two candidates fill nothing (answer panel)', async () => {
+  const page = await open(`<form>
+    <fieldset><legend>Authorized to work?</legend>
+      <input type="radio" id="r1" name="question_1" value="a"><label for="r1">Yes, I am authorized</label>
+      <input type="radio" id="r2" name="question_1" value="b"><label for="r2">No</label></fieldset>
+    <label for="question_2">Sponsorship?</label>
+    <select id="question_2" name="question_2"><option value="">--</option><option value="9">No, I do not need it</option><option value="8">Yes</option></select>
+    <label for="question_3">Start?</label>
+    <select id="question_3" name="question_3"><option value="">--</option><option>Now, full time</option><option>Now, part time</option></select>
+    <button type="submit">Submit</button>
+  </form>`);
+  const field = (name, label, option_label) => ({ name, label, type: 'single_select', value: 'x', option_label });
+  const plan = { ...GH_PLAN, fields: [field('question_1', 'Authorized to work?', 'Yes'), field('question_2', 'Sponsorship?', 'No'), field('question_3', 'Start?', 'Now')], for_user: [] };
+  const result = await fillPage(page, plan, {}, null);
+  assert.equal(await page.isChecked('#r1'), true);
+  assert.equal(await page.inputValue('#question_2'), '9');
+  assert.equal(await page.inputValue('#question_3'), '');
+  assert.deepEqual(result.unfilled, ['Start?']);
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('readFields: one field per question with its kind, key, options and value; hints make a combobox a dropdown (answer panel)', async () => {
+  const page = await open(`<form>
+    <label for="t">Full name</label><input id="t" name="full" value="Jane" required>
+    <label for="l">Why us?</label><textarea id="l" name="why"></textarea>
+    <label for="s">Country</label><select id="s" name="country" required><option value="">Select...</option><option>Romania</option><option>Spain</option></select>
+    <fieldset aria-required="true"><legend>Remote?</legend>
+      <input type="radio" id="r1" name="remote" value="y"><label for="r1">Yes</label>
+      <input type="radio" id="r2" name="remote" value="n" checked><label for="r2">No</label></fieldset>
+    <fieldset><legend>Languages</legend>
+      <input type="checkbox" id="c1" name="langs[]" value="1" checked><label for="c1">English</label>
+      <input type="checkbox" id="c2" name="langs[]" value="2"><label for="c2">French</label></fieldset>
+    <input type="checkbox" id="ok" name="consent" required><label for="ok">I consent</label>
+    <label for="q7">Office</label><input id="q7" role="combobox" aria-required="true" aria-describedby="q7-placeholder"><div id="q7-placeholder">Select...</div>
+    <label for="loc">Location</label><input id="loc" role="combobox">
+    <label for="gender">Gender</label><select id="gender" name="gender"><option value="">--</option><option>Female</option></select>
+    <label for="f">Resume</label><input id="f" type="file" name="resume" required>
+    <input type="hidden" name="token" value="x"><input id="gone" style="display:none" required>
+    <button type="submit">Submit</button>
+  </form>`);
+  const fields = await readFields(page, { q7: ['London', 'Bucharest'] });
+  assert.deepEqual(
+    fields.map((f) => [f.key, f.label, f.kind, f.value, f.required, f.options ?? null, f.eeo ?? false]),
+    [
+      ['name:full', 'Full name', 'text', 'Jane', true, null, false],
+      ['name:why', 'Why us?', 'long', '', false, null, false],
+      ['name:country', 'Country', 'select', '', true, ['Romania', 'Spain'], false],
+      ['name:remote', 'Remote?', 'radio', 'No', true, ['Yes', 'No'], false],
+      ['name:langs[]', 'Languages', 'checks', ['English'], false, ['English', 'French'], false],
+      ['name:consent', 'I consent', 'checkbox', '', true, null, false],
+      ['id:q7', 'Office', 'select', '', true, ['London', 'Bucharest'], false],
+      ['id:loc', 'Location', 'search', '', false, null, false],
+      ['name:gender', 'Gender', 'select', '', false, ['Female'], true],
+      ['name:resume', 'Resume', 'file', '', true, null, false]
+    ]
+  );
+  await page.close();
+});
+
+test('a dropdown the form does not keep is reported for the user, not as filled (answer panel)', async () => {
+  const page = await open(`<form>
+    <label for="question_1">Authorized?</label>
+    <select id="question_1" name="question_1" required onchange="setTimeout(() => (this.value = ''), 0)"><option value="">--</option><option value="1">Yes</option></select>
+    <label for="question_2">Sponsorship?</label>
+    <select id="question_2" name="question_2" required><option value="">--</option><option value="0">No</option></select>
+    <button type="submit">Submit</button></form>`);
+  const field = (name, label, option_label) => ({ name, label, type: 'single_select', value: 'x', option_label });
+  const plan = { ...GH_PLAN, fields: [field('question_1', 'Authorized?', 'Yes'), field('question_2', 'Sponsorship?', 'No')], for_user: [] };
+  const result = await fillPage(page, plan, {}, null);
+  assert.deepEqual(result.unfilled, ['Authorized?']);
+  assert.deepEqual(result.labels, ['Sponsorship?']);
+  assert.equal(result.filled, 1);
+  assert.deepEqual(result.required, ['Authorized?']);
+  await page.close();
+});
+
+// Every kind the answer panel writes, plus a search list that filters as you type (like Greenhouse's location).
+const PANEL_FORM = `<form>
+  <label for="t">Full name</label><input id="t" name="full">
+  <label for="l">Why us?</label><textarea id="l" name="why"></textarea>
+  <label for="s">Country</label><select id="s" name="country"><option value="">Select...</option><option value="ro">Romania</option><option value="es">Spain</option></select>
+  <fieldset><legend>Remote?</legend>
+    <input type="radio" id="r1" name="remote" value="y"><label for="r1">Yes</label>
+    <input type="radio" id="r2" name="remote" value="n"><label for="r2">No</label></fieldset>
+  <fieldset><legend>Languages</legend>
+    <input type="checkbox" id="c1" name="langs[]" value="1" checked><label for="c1">English</label>
+    <input type="checkbox" id="c2" name="langs[]" value="2"><label for="c2">French</label></fieldset>
+  <input type="checkbox" id="ok" name="consent"><label for="ok">I consent</label>
+  <label for="loc">Location</label><input id="loc" role="combobox" aria-controls="locs">
+  <ul id="locs"></ul>
+  <label for="f">Cover letter</label><input id="f" type="file" name="cover">
+  <button type="submit">Submit</button>
+</form>
+<script>
+  const loc = document.getElementById('loc');
+  const list = document.getElementById('locs');
+  loc.addEventListener('input', () => {
+    list.innerHTML = '';
+    if (!loc.value) return;
+    for (const city of ['London, UK', 'Londonderry, UK', 'Bucharest, RO'].filter((c) => c.toLowerCase().startsWith(loc.value.toLowerCase()))) {
+      const li = document.createElement('li');
+      li.setAttribute('role', 'option');
+      li.textContent = city;
+      li.onclick = () => { loc.value = city; list.innerHTML = ''; };
+      list.append(li);
+    }
+  });
+</script>`;
+
+test('writeField: each kind takes the answer, and the field comes back as the form now holds it (answer panel)', async () => {
+  const page = await open(PANEL_FORM);
+  assert.equal((await writeField(page, 'name:full', 'Jane Doe')).value, 'Jane Doe');
+  assert.equal((await writeField(page, 'name:why', 'Because.')).value, 'Because.');
+  assert.equal((await writeField(page, 'name:country', 'Spain')).value, 'Spain');
+  assert.equal(await page.inputValue('#s'), 'es');
+  assert.equal((await writeField(page, 'name:remote', 'No')).value, 'No');
+  assert.equal(await page.isChecked('#r2'), true);
+  assert.deepEqual((await writeField(page, 'name:langs[]', ['French'])).value, ['French']); // the whole set, as chosen
+  assert.equal(await page.isChecked('#c1'), false);
+  assert.equal((await writeField(page, 'name:consent', 'yes')).value, 'yes');
+  assert.deepEqual(await searchField(page, 'id:loc', 'Lond'), ['London, UK', 'Londonderry, UK']);
+  assert.equal(await page.inputValue('#loc'), ''); // the search leaves nothing typed
+  assert.equal((await writeField(page, 'id:loc', 'London, UK')).value, 'London, UK');
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('writeField refuses unknown or shared keys, values that are not options, files and wrong shapes (answer panel)', async () => {
+  const page = await open(PANEL_FORM + `<label for="d1">Dup</label><input id="d1" name="dup"><label for="d2">Dup</label><input id="d2" name="dup">`);
+  assert.equal(await writeField(page, 'name:missing', 'x'), null);
+  assert.equal(await writeField(page, 'label:dup', 'x'), null); // two fields, one key
+  assert.equal(await writeField(page, 'name:country', 'France'), null);
+  assert.equal(await writeField(page, 'name:country', ''), null);
+  assert.equal(await writeField(page, 'name:remote', 'Maybe'), null);
+  assert.equal(await writeField(page, 'name:langs[]', ['German']), null);
+  assert.equal(await writeField(page, 'name:langs[]', []), null);
+  assert.equal(await writeField(page, 'name:consent', 'true'), null);
+  assert.equal(await writeField(page, 'name:full', ['a']), null);
+  assert.equal(await writeField(page, 'name:cover', 'x'), null);
+  assert.equal(await writeField(page, 'id:loc', ' '), null);
+  assert.equal(await searchField(page, 'name:full', 'x'), null); // not a search field
+  assert.equal(await page.inputValue('#s'), '');
+  assert.equal(await page.inputValue('#t'), '');
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('writeField stops before its next write once the page has left the form (answer panel)', async () => {
+  const group = (go) => `<form><fieldset><legend>Languages</legend>
+    <input type="checkbox" id="c1" name="langs[]" value="1" checked ${go}><label for="c1">English</label>
+    <input type="checkbox" id="c2" name="langs[]" value="2"><label for="c2">French</label></fieldset></form>${TRAP}`;
+  const page = await browser.newPage();
+  await page.route('**', (route) => {
+    const host = new URL(route.request().url()).hostname;
+    if (host === 'form.test') return route.fulfill({ contentType: 'text/html', body: group(`onchange="location.href = 'https://other.test/'"`) });
+    if (host === 'other.test') return route.fulfill({ contentType: 'text/html', body: group('') });
+    return route.abort();
+  });
+  await page.goto('https://form.test/');
+  await assert.rejects(writeField(page, 'name:langs[]', ['French']), (e) => e instanceof LeftFormError);
+  assert.equal(new URL(page.url()).hostname, 'other.test');
+  assert.equal(await page.isChecked('#c2'), false); // nothing ticked on the other site
+  await page.close();
+});
+
+test('writeField: a checkbox list touches only the boxes that change; a search pick types the query again (live check)', async () => {
+  const page = await open(PANEL_FORM + `<script>
+    window.__changes = 0;
+    document.querySelectorAll('[name="langs[]"]').forEach((b) => b.addEventListener('change', () => window.__changes++));
+  </script>`);
+  // English is already ticked: adding French changes one box, not both.
+  assert.deepEqual((await writeField(page, 'name:langs[]', ['English', 'French'])).value, ['English', 'French']);
+  assert.equal(await page.evaluate(() => window.__changes), 1);
+  // The option's full text is not what was searched; the query brings the list back and the option is picked by name.
+  assert.equal((await writeField(page, 'id:loc', 'Londonderry, UK', {}, 'Lond')).value, 'Londonderry, UK');
+  // An empty search lists the options as the list opens: this list shows nothing until you type.
+  assert.deepEqual(await searchField(page, 'id:loc', ''), []);
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('scrollForm: a screen down and up, and Submit brought into view but never clicked (phone review)', async () => {
+  const page = await open(`<form onsubmit="event.preventDefault(); window.__submitted = true">
+    <div style="height: 3000px">Questions</div>
+    <button type="submit" onclick="window.__clicked = true">Submit application</button>
+  </form><script>window.__submitted = false; window.__clicked = false;</script>`);
+  await page.setViewportSize({ width: 390, height: 700 });
+  const y = () => page.evaluate(() => scrollY);
+  assert.equal(await scrollForm(page, 'down'), true);
+  assert.equal(await y(), 350);
+  await scrollForm(page, 'up');
+  assert.equal(await y(), 0);
+  assert.equal(await scrollForm(page, 'submit'), true);
+  const box = await page.getByRole('button', { name: 'Submit application' }).boundingBox();
+  // The last thing on the page: as far as the page goes, inside the window (which is all the phone shows).
+  assert.ok(box.y >= 0 && box.y + box.height <= 700, `Submit in the window (${box.y})`);
+  assert.deepEqual(await page.evaluate(() => [window.__clicked, window.__submitted]), [false, false]);
+  await page.close();
+  const roomy = await open('<div style="height: 3000px"></div><button>Submit</button><div style="height: 2000px"></div>');
+  await roomy.setViewportSize({ width: 390, height: 700 });
+  await scrollForm(roomy, 'submit');
+  const y2 = (await roomy.getByRole('button', { name: 'Submit' }).boundingBox()).y;
+  assert.ok(y2 >= 100 && y2 <= 140, `Submit near the top, under the question above it (${y2})`);
+  await roomy.close();
+  const none = await open('<form><input name="a"></form>');
+  assert.equal(await scrollForm(none, 'submit'), false);
+  await none.close();
 });

@@ -7,8 +7,8 @@ import { chromium, type Browser, type Page } from 'playwright-core';
 import { MAX_CV_SIZE } from '$lib/cvFile';
 import { safeHttpUrl } from '$lib/safeUrl';
 import { captchaVisible, isConfirmation } from './detect';
-import { fillPage, LeftFormError, normalizeQuestion, type FillPlan, type FillProfile } from './fill';
-import { getProvider, isSignedSession, SESSION_SECONDS, signSession, type Connection, type RemoteProvider } from './provider';
+import { fillPage, LeftFormError, normalizeQuestion, planHints, scrollForm, searchField, writeField, type FillPlan, type FillProfile, type FormField, type ScrollTo } from './fill';
+import { getProvider, isSignedSession, SESSION_SECONDS, signSession, type Connection, type RemoteProvider, type ViewSize } from './provider';
 
 export const DAILY_CAP = 5;
 const LEFT_ATS = 'The form moved to another site, so nothing more was filled. Use the Apply link instead.';
@@ -35,6 +35,9 @@ export const deps = {
   provider: (name?: string): RemoteProvider => getProvider(name),
   connect: (c: Connection): Promise<Browser> => chromium.connectOverCDP(c.url, { headers: c.headers }),
   fill: fillPage,
+  write: writeField,
+  search: searchField,
+  scroll: scrollForm,
   captchaVisible,
   now: () => new Date()
 };
@@ -57,6 +60,22 @@ export interface StartResult {
   filled: string[];
   /** Drafted answers typed into the form, for review and Redraft. */
   drafts: { label: string; text: string }[];
+  /** Every field as read back after the fill, for the answer panel; empty if the form could not be read. */
+  fields: FormField[];
+  /** Labels filled from a saved answer to a similar question: the user should check them. */
+  similar: string[];
+}
+
+// The window is the user's view area, within bounds a form lays out in (a small phone's live view up to a wide laptop).
+const SIZE = { width: [320, 1600], height: [400, 1200] } as const;
+
+/** The view size the page sent, clamped; undefined when either is not a whole number (the provider's default then). */
+export function viewSize(width: unknown, height: unknown): ViewSize | undefined {
+  const n = (v: unknown) => (typeof v === 'string' && /^\d{1,5}$/.test(v) ? Number(v) : typeof v === 'number' && Number.isInteger(v) ? v : NaN);
+  const [w, h] = [n(width), n(height)];
+  if (!Number.isFinite(w) || !Number.isFinite(h)) return undefined;
+  const clamp = (v: number, [lo, hi]: readonly [number, number]) => Math.min(hi, Math.max(lo, v));
+  return { width: clamp(w, SIZE.width), height: clamp(h, SIZE.height) };
 }
 
 export type SessionState = 'open' | 'submitted' | 'abandoned' | 'expired' | 'error' | 'posting_gone';
@@ -99,7 +118,7 @@ export async function firstPage(browser: Browser): Promise<Page> {
   return context.pages().at(-1) ?? (await context.newPage());
 }
 
-export async function startSession(sb: SupabaseClient, authUserId: string, applicationId: number): Promise<StartResult> {
+export async function startSession(sb: SupabaseClient, authUserId: string, applicationId: number, size?: ViewSize): Promise<StartResult> {
   if (!isEnabled()) throw new RemoteError(503, 'Fill it for me is switched off.');
 
   const { data: user, error: userError } = await sb
@@ -211,7 +230,7 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
   let providerId: string | undefined;
   let browser: Browser | undefined;
   try {
-    const created = await provider.create();
+    const created = await provider.create(size);
     providerId = created.id;
     const { error: saveError } = await sb
       .from('remote_apply_sessions')
@@ -221,6 +240,8 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
     if (saveError) throw new Error('could not save the provider session id');
     browser = await deps.connect(created.connection);
     const page = await firstPage(browser);
+    // Only the window size, never a device or user agent (constitution 1.5); Cloudflare takes it here, not at create.
+    if (size) await page.setViewportSize(size).catch(() => {});
     const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     if (response && (response.status() === 404 || response.status() === 410)) {
       await provider.release(providerId).catch(() => {});
@@ -249,20 +270,24 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
     const liveViewUrl = await provider.liveViewUrl(id).catch(() => provider.liveViewUrl(id));
     const remembered = new Map(result.remembered.map((r) => [r.label, r.similar]));
     const forUser = (plan?.for_user ?? []).flatMap((q) => {
-      if (result.drafted.includes(q.label)) return [`${q.label} (draft typed in, please review)`];
+      if (result.drafted.includes(q.label)) return [{ label: q.label, text: `${q.label} (draft typed in, please review)` }];
       const similar = remembered.get(q.label);
-      if (similar === undefined) return [q.label];
-      return similar ? [`${q.label} (saved answer to a similar question, please check)`] : []; // exact: answered
+      if (similar === undefined) return [{ label: q.label, text: q.label }];
+      return similar ? [{ label: q.label, text: `${q.label} (saved answer to a similar question, please check)` }] : []; // exact: answered
     });
-    const listed = [...new Set([...forUser, ...result.unfilled])];
-    // Required fields the plan never saw (#137); a question already listed above is not listed twice.
-    const keys = new Set(listed.map(normalizeQuestion));
-    const required = result.required.filter((label) => {
+    const listed = [...forUser, ...result.unfilled.map((label) => ({ label, text: label }))];
+    // Required fields the plan never saw (#137); a question listed once is not listed again.
+    const keys = new Set<string>();
+    const unique = [...listed, ...result.required.map((label) => ({ label, text: label }))].filter(({ label }) => {
       const key = normalizeQuestion(label);
       return !keys.has(key) && keys.add(key);
     });
+    // The answer panel shows every field it found; this list keeps the rest (file questions, questions not on the form).
+    const shown = new Set(result.fields.map((f) => normalizeQuestion(f.label)));
+    const leftForUser = unique.filter(({ label }) => !shown.has(normalizeQuestion(label))).map((e) => e.text);
     const drafts = (plan?.for_user ?? []).flatMap((q) => (q.draft && result.drafted.includes(q.label) ? [{ label: q.label, text: q.draft }] : []));
-    return { sessionId: row.id, liveViewUrl, leftForUser: [...listed, ...required], filled: result.labels, drafts };
+    const similar = result.remembered.filter((r) => r.similar).map((r) => r.label);
+    return { sessionId: row.id, liveViewUrl, leftForUser, filled: result.labels, drafts, fields: result.fields, similar };
   } catch (e) {
     if (e instanceof RemoteError) throw e;
     if (e instanceof LeftFormError) {
@@ -340,10 +365,11 @@ export async function checkSession(sb: SupabaseClient, sessionId: number, final 
   try {
     browser = await deps.connect(connection);
     const page = await firstPage(browser);
-    const body = (await page.locator('body').innerText({ timeout: 5_000 }).catch(() => '')).slice(0, 20_000);
-    const captcha = row.captcha_seen || (await deps.captchaVisible(page));
-    // Every application form has a CV upload; once it is gone, the form was sent.
+    // Every application form has a CV upload; once it is gone, the form was sent. Its text only counts then
+    // (isConfirmation), so it is read only then: each read competes with the live view for the remote browser.
     const formPresent = (await page.locator('input[type=file]').count().catch(() => 1)) > 0;
+    const body = formPresent ? '' : (await page.locator('body').innerText({ timeout: 5_000 }).catch(() => '')).slice(0, 20_000);
+    const captcha = row.captcha_seen || (await deps.captchaVisible(page));
     if (isConfirmation(platform, page.url(), body, formPresent)) {
       // The same compare-and-set as Mark as Applied; if the user already marked it, nothing changes.
       const { error: markError } = await sb
@@ -363,5 +389,115 @@ export async function checkSession(sb: SupabaseClient, sessionId: number, final 
     return final || ending ? giveUp() : { state: 'open' }; // a failed check is retried on the next poll
   } finally {
     await browser?.close().catch(() => {});
+  }
+}
+
+/**
+ * The user's open fill session `sessionId`, with its posting: refused unless the row is theirs (`userId` is users.id),
+ * open, younger than the session limit, and signed by this server (the provider id column is user-writable).
+ */
+export async function openSession(sb: SupabaseClient, userId: number, sessionId: number) {
+  const { data: row } = await sb
+    .from('remote_apply_sessions')
+    .select('id, user_id, status, provider, provider_session_id, provider_session_sig, started_at, application_id, applications!inner(job_postings!inner(external_id, companies!inner(ats_platform, ats_identifier)))')
+    .eq('id', sessionId)
+    .single();
+  if (!row || row.user_id !== userId) throw new RemoteError(404, 'Session not found.');
+  const tooOld = deps.now().getTime() - new Date(row.started_at).getTime() > SESSION_SECONDS * 1000;
+  if (row.status !== 'open' || tooOld || !isSignedSession(row)) throw new RemoteError(409, 'This fill session has ended.');
+  const posting: any = (row.applications as any)?.job_postings; // nested join rows are untyped
+  return { row, posting, platform: String(posting?.companies?.ats_platform ?? '') };
+}
+
+export const MAX_ANSWER = 5000;
+const MAX_KEY = 600;
+const MAX_VALUES = 300;
+const NOT_TYPED = 'The form is no longer open in the live view, so nothing was typed.';
+
+// shortcut: one write at a time per session in this server's memory; with several server instances two could still
+// overlap, so move to a lock in the database if the trial grows beyond one instance (as redraft.ts's counters).
+const writing = new Map<number, Promise<unknown>>();
+
+/**
+ * Puts one answer from the answer panel into the remote form (`set`), or types a search and returns the options the
+ * form shows (`search`). The value is never logged or stored. Writes for one session run one after the other.
+ */
+export async function answerField(
+  sb: SupabaseClient,
+  authUserId: string,
+  sessionId: number,
+  key: string,
+  value: string | string[],
+  mode: 'set' | 'search',
+  /** A search field's query, typed again when its chosen option is set. */
+  query?: string
+): Promise<{ field: FormField } | { options: string[] }> {
+  if (!isEnabled()) throw new RemoteError(503, 'Fill it for me is switched off.');
+  if (!key || key.length > MAX_KEY) throw new RemoteError(400, 'Unknown question.');
+  const values = Array.isArray(value) ? value : [value];
+  if (values.length > MAX_VALUES || [...values, query ?? ''].some((v) => v.length > MAX_ANSWER)) throw new RemoteError(400, `Keep the answer to ${MAX_ANSWER} characters.`);
+
+  return onFormPage(sb, authUserId, sessionId, NOT_TYPED, async (page, hints) => {
+    if (mode === 'search') {
+      const options = await deps.search(page, key, values[0] ?? '', hints);
+      if (!options) throw new RemoteError(409, 'That question changed. Answer it in the form.');
+      return { options };
+    }
+    const field = await deps.write(page, key, value, hints, query);
+    if (!field) throw new RemoteError(409, 'JobScanr could not put that answer in. Answer it in the form.');
+    return { field };
+  });
+}
+
+/** Scrolls the remote form for the phone's Review step (its live view takes no touch scrolling). */
+export async function scrollSession(sb: SupabaseClient, authUserId: string, sessionId: number, to: ScrollTo): Promise<{ found: boolean }> {
+  if (!isEnabled()) throw new RemoteError(503, 'Fill it for me is switched off.');
+  if (!['up', 'down', 'submit'].includes(to)) throw new RemoteError(400, 'This change is not possible.');
+  return onFormPage(sb, authUserId, sessionId, 'The form is no longer open in the live view.', async (page) => ({ found: await deps.scroll(page, to) }));
+}
+
+/**
+ * Runs `act` on the session's remote page, one at a time per session, only while the page is on the ATS form host.
+ * `left`: the message when the user has left the form.
+ */
+async function onFormPage<T>(
+  sb: SupabaseClient,
+  authUserId: string,
+  sessionId: number,
+  left: string,
+  act: (page: Page, hints: Record<string, string[]>) => Promise<T>
+): Promise<T> {
+  const { data: user } = await sb.from('users').select('id').eq('auth_user_id', authUserId).single();
+  if (!user) throw new RemoteError(500, 'Could not load your profile.');
+  const { row, platform } = await openSession(sb, user.id, sessionId);
+  const { data: planRow } = await sb.from('application_fill_plans').select('plan').eq('application_id', row.application_id).maybeSingle();
+  const hints = planHints(planRow?.plan ?? null);
+
+  const run = (writing.get(row.id) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    const connection = await deps
+      .provider(row.provider)
+      .connection(row.provider_session_id)
+      .catch(() => null);
+    if (!connection) throw new RemoteError(409, 'This fill session has ended.');
+    const browser = await deps.connect(connection);
+    try {
+      const page = await firstPage(browser);
+      // The user drives the live view and may have left the form; JobScanr acts only on the ATS form host.
+      if (!onFormHost(page.url(), platform)) throw new RemoteError(409, left);
+      return await act(page, hints);
+    } catch (e) {
+      if (e instanceof RemoteError) throw e;
+      if (e instanceof LeftFormError) throw new RemoteError(409, left);
+      console.error('Remote answer failed:', errorName(e));
+      throw new RemoteError(502, 'Could not reach the form. Try again, or answer it in the form.');
+    } finally {
+      await browser.close().catch(() => {}); // disconnects; the live view keeps the session
+    }
+  });
+  writing.set(row.id, run);
+  try {
+    return await run;
+  } finally {
+    if (writing.get(row.id) === run) writing.delete(row.id);
   }
 }

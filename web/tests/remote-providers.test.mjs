@@ -73,10 +73,15 @@ test('browserbase create: kept alive, within the free plan cap, recording and lo
   assert.equal(sent.length, 1);
   assert.match(sent[0].url, /\/v1\/sessions$/);
   assert.equal(sent[0].body.keepAlive, true);
+  assert.equal(sent[0].body.region, 'eu-central-1'); // near the users: Oregon made the live view lag
   // The SDK sends api_timeout as `timeout`; the free plan allows at most 900 s.
   assert.equal(sent[0].body.timeout, PROVIDER_SECONDS);
   assert.ok(sent[0].body.timeout <= 900, `timeout ${sent[0].body.timeout} is over the free plan's 900 s`);
   assert.deepEqual(sent[0].body.browserSettings, { recordSession: false, logSession: false });
+
+  // With the user's view size, the window is created at that size (answer panel); only the size changes.
+  await browserbase(stub).create({ width: 390, height: 700 });
+  assert.deepEqual(sent[1].body.browserSettings, { recordSession: false, logSession: false, viewport: { width: 390, height: 700 } });
 });
 
 test('cloudflare connection: only while the session is listed as running', async () => {

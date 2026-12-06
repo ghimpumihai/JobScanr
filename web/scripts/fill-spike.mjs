@@ -90,7 +90,8 @@ export async function measure(page, load, { fillPage, captchaVisible }, plan = n
     };
   });
   const blockedSubmit = await page.evaluate(() => Boolean(window.__jobscanrBlockedSubmit)).catch(() => false);
-  return { formFound: true, loadMs, fillMs, ...result, captcha, ...read, blockedSubmit };
+  const { fields: _fields, ...counts } = result; // the read-back fields are for the answer panel, not the report
+  return { formFound: true, loadMs, fillMs, ...counts, captcha, ...read, blockedSubmit };
 }
 
 export const BROWSERS = ['browserbase', 'cloudflare', 'local'];

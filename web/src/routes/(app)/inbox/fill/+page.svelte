@@ -3,8 +3,10 @@
   // and clicks Submit there. JobScanr never submits; Applied is recorded only from the employer's confirmation page.
   import { deserialize } from '$app/forms';
   import { goto } from '$app/navigation';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { startUnlessClosed } from '$lib/remoteFillStart';
+  import AnswerPanel from '$lib/components/AnswerPanel.svelte';
+  import type { FormField } from '$lib/server/remoteApply/fill';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
@@ -13,7 +15,20 @@
   const PLATFORM: Record<string, string> = { greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby' };
 
   type Draft = { label: string; text: string; note: string; busy: boolean; redrafted: boolean; error: string };
-  type Open = { sessionId: number; liveViewUrl: string; leftForUser: string[]; filled: string[]; drafts: Draft[]; captcha: boolean };
+  type Open = {
+    sessionId: number;
+    /** Empty in demo mode: there is no remote browser. */
+    liveViewUrl: string;
+    leftForUser: string[];
+    filled: string[];
+    drafts: Draft[];
+    captcha: boolean;
+    /** The form's fields for the answer panel. */
+    fields: FormField[];
+    similar: string[];
+    /** Phone: answer first, then review the form and submit. Wider screens show both at once. */
+    view: 'answer' | 'review';
+  };
   type State =
     | { step: 'starting' }
     | ({ step: 'open' } & Open)
@@ -24,9 +39,9 @@
   let progress = $state(0); // the start is one request: the steps advance on a timer and the last waits for it
   const STEPS = $derived([`Opening ${company} form`, 'Typing in your details', 'Attaching your CV', 'Adding saved and drafted answers']);
 
-  async function call(action: string, fields: Record<string, string>): Promise<any> {
+  async function call(action: string, fields: Record<string, string | string[]>): Promise<any> {
     const body = new FormData();
-    for (const [k, v] of Object.entries(fields)) body.set(k, v);
+    for (const [k, v] of Object.entries(fields)) for (const one of Array.isArray(v) ? v : [v]) body.append(k, one);
     const res = await fetch(`/inbox?/${action}`, { method: 'POST', body, headers: { 'x-sveltekit-action': 'true' } });
     const result = deserialize(await res.text());
     if (result.type === 'success') return (result.data as { remote: unknown }).remote;
@@ -37,26 +52,45 @@
   // Plain, not $state: only read after an await, to see whether the page was left meanwhile.
   let mounted = true;
 
+  // The remote browser's window is made the size of the view it is shown in, so the live view is not scaled down.
+  let browserBox = $state<HTMLDivElement>();
+  function viewArea() {
+    // A phone's review step: the live view's iframe (app.css .phone-review, under 255 px of bars), less the provider's
+    // own address bar, so the whole window shows at 1:1 and nothing under the fold is out of reach.
+    if (phone) return { vw: innerWidth - 34, vh: innerHeight - 255 - 36 };
+    return { vw: browserBox?.clientWidth || innerWidth - 420, vh: Math.max(520, innerHeight - 220) }; // as .browser iframe
+  }
+
+  const opened = (r: any): State => {
+    const drafts: Draft[] = (r.drafts ?? []).map((d: { label: string; text: string }) => ({ ...d, note: '', busy: false, redrafted: false, error: '' }));
+    return {
+      step: 'open',
+      sessionId: r.sessionId,
+      liveViewUrl: r.liveViewUrl,
+      leftForUser: r.leftForUser ?? [],
+      filled: r.filled ?? [],
+      drafts,
+      captcha: false,
+      fields: r.fields ?? [],
+      similar: r.similar ?? [],
+      view: 'answer'
+    };
+  };
+
   async function start() {
     ui = { step: 'starting' };
     progress = 0;
+    if (data.demo) return void (ui = opened(DEMO));
     const timer = setInterval(() => (progress = Math.min(progress + 1, STEPS.length - 1)), 6000);
     try {
+      const { vw, vh } = viewArea();
       const r = await startUnlessClosed(
-        () => call('remoteStart', { id: String(role.id), consent: data.consent }),
+        () => call('remoteStart', { id: String(role.id), consent: data.consent, vw: String(Math.round(vw)), vh: String(Math.round(vh)) }),
         (id) => call('remoteEnd', { id: String(id) }),
         () => mounted
       );
       if (!r) return; // the page was left meanwhile; that session is already ended
-      ui = {
-        step: 'open',
-        sessionId: r.sessionId,
-        liveViewUrl: r.liveViewUrl,
-        leftForUser: r.leftForUser ?? [],
-        filled: r.filled ?? [],
-        drafts: (r.drafts ?? []).map((d: { label: string; text: string }) => ({ ...d, note: '', busy: false, redrafted: false, error: '' })),
-        captcha: false
-      };
+      ui = opened(r);
     } catch (e) {
       ui = { step: 'error', text: (e as Error).message };
     } finally {
@@ -85,7 +119,11 @@
       const r = await call('remoteRedraft', { id: String(ui.sessionId), label: d.label, note: d.note });
       d.text = r.draft;
       d.redrafted = true;
-      if (ui.step === 'open' && Array.isArray(r.leftForUser)) ui.leftForUser = r.leftForUser;
+      // The redraft read the form back: take its values, keeping the panel's own list of fields.
+      if (ui.step === 'open' && Array.isArray(r.fields)) {
+        const back = new Map((r.fields as FormField[]).map((f) => [f.key, f]));
+        ui.fields = ui.fields.map((f) => back.get(f.key) ?? f);
+      }
     } catch (e) {
       d.error = (e as Error).message;
     } finally {
@@ -93,27 +131,72 @@
     }
   }
 
-  // A phone cannot type into the live view (Browserbase has no phone keyboard), so no session is started there.
-  const onPhone = () => window.matchMedia('(max-width: 760px)').matches;
+  // The answer panel's writes. The live view has no phone keyboard (Browserbase), so on a phone every answer goes
+  // through here; on a computer it is simply faster than typing through the stream.
+  async function answer(key: string, value: string | string[], query?: string): Promise<FormField> {
+    if (ui.step !== 'open') throw new Error('The session has ended.');
+    if (data.demo) {
+      const f = ui.fields.find((x) => x.key === key)!;
+      return { ...f, value };
+    }
+    const list = Array.isArray(value);
+    const r = await call('remoteAnswer', { id: String(ui.sessionId), key, value, ...(list ? { list: '1' } : {}), ...(query !== undefined ? { query } : {}) });
+    return r.field;
+  }
+  async function search(key: string, text: string): Promise<string[]> {
+    if (ui.step !== 'open') throw new Error('The session has ended.');
+    if (data.demo) return ['London, UK', 'London, Ontario, Canada', 'Londonderry, UK'].filter((c) => c.toLowerCase().startsWith(text.toLowerCase()));
+    return (await call('remoteAnswer', { id: String(ui.sessionId), key, value: text, mode: 'search' })).options;
+  }
+  // A phone's live view takes no touch scrolling (and no keyboard): the Review step scrolls the form from here.
+  let scrollNote = $state('');
+  async function scroll(to: 'up' | 'down' | 'submit') {
+    if (ui.step !== 'open' || data.demo) return;
+    scrollNote = '';
+    writing++;
+    try {
+      const r = await call('remoteScroll', { id: String(ui.sessionId), to });
+      if (!r.found) scrollNote = 'No Submit button found yet. Scroll down to it.';
+    } catch (e) {
+      scrollNote = (e as Error).message;
+    } finally {
+      writing--;
+    }
+  }
+  // Phone steps: the pressed button disappears, so focus moves to the new step (else it falls to the page body).
+  async function show(view: 'answer' | 'review') {
+    if (ui.step !== 'open') return;
+    ui.view = view;
+    await tick();
+    scrollTo(0, 0);
+    document.querySelector<HTMLElement>(view === 'review' ? '.reviewbar button' : '.helper')?.focus();
+  }
+  let writing = 0; // plain: read only by the poll below, which skips while a write is in flight
+
+  // Wider than a phone shows the panel beside the live view; a phone switches between the two.
   let phone = $state(false);
 
   onMount(() => {
-    phone = onPhone();
-    if (phone) {
-      ui = { step: 'error', title: 'Fill it for me needs a computer.', text: `You need a keyboard to finish the form. Apply on ${company} site, or open JobScanr on a computer.` };
-    } else void start();
+    const query = window.matchMedia('(max-width: 760px)');
+    phone = query.matches;
+    const onChange = () => (phone = query.matches);
+    query.addEventListener('change', onChange);
+    void start();
     return () => {
+      query.removeEventListener('change', onChange);
       mounted = false;
     };
   });
 
-  // Poll every 3 s while the live view is open; the server records Applied on the confirmation page.
+  // Poll every 5 s while the session is open; the server records Applied on the confirmation page. Each poll
+  // connects to the same remote browser the live view streams, so it pauses while the tab is hidden or an answer is
+  // being written, and checks at once when the tab is shown again.
   $effect(() => {
-    if (ui.step !== 'open') return;
+    if (ui.step !== 'open' || data.demo) return;
     const id = ui.sessionId;
     let busy = false;
-    const timer = setInterval(async () => {
-      if (busy) return;
+    const tick = async () => {
+      if (busy || writing || document.hidden) return;
       busy = true;
       try {
         const r = await call('remotePoll', { id: String(id) });
@@ -124,13 +207,19 @@
       } finally {
         busy = false;
       }
-    }, 3000);
-    return () => clearInterval(timer);
+    };
+    const timer = setInterval(tick, 5000);
+    const onVisible = () => void (document.hidden || tick());
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   });
 
   // The live view tells its parent when the remote browser goes away.
   $effect(() => {
-    if (ui.step !== 'open') return;
+    if (ui.step !== 'open' || !ui.liveViewUrl) return;
     const origin = new URL(ui.liveViewUrl).origin;
     const onMessage = (e: MessageEvent) => {
       if (e.origin === origin && e.data === 'browserbase-disconnected') {
@@ -145,7 +234,7 @@
   // Leaving the page mid-session ends it; keepalive lets the request finish as the page goes away. A reload or a
   // closed tab never unmounts the page, so pagehide ends it too (ending twice changes nothing).
   function endOnLeave() {
-    if (ui.step !== 'open') return;
+    if (ui.step !== 'open' || data.demo) return;
     const body = new FormData();
     body.set('id', String(ui.sessionId));
     void fetch('/inbox?/remoteEnd', { method: 'POST', body, headers: { 'x-sveltekit-action': 'true' }, keepalive: true }).catch(() => {});
@@ -158,8 +247,30 @@
     };
   });
 
-  const total = $derived(ui.step === 'open' ? ui.filled.length + ui.leftForUser.length : 0);
-  const host = $derived(ui.step === 'open' ? new URL(ui.liveViewUrl).host : '');
+  const host = $derived(ui.step === 'open' && ui.liveViewUrl ? new URL(ui.liveViewUrl).host : `${company} form`);
+
+  // Demo mode (no remote browser): sample fields of every kind, so the panel can be tried and checked at 375 px.
+  const DEMO = {
+    sessionId: 0,
+    liveViewUrl: '',
+    leftForUser: ['Portfolio sample (a file)'],
+    filled: ['CV', 'First Name', 'Email'],
+    drafts: [{ label: 'Why do you want to work here?', text: 'I have built payment systems for three years and want to do it at scale.' }],
+    similar: ['Salary expectations'],
+    fields: [
+      { key: 'id:country', label: 'Country', kind: 'select', options: ['Romania', 'Spain', 'United Kingdom'], value: '', required: true },
+      { key: 'id:loc', label: 'Location (City)', kind: 'search', value: '', required: true },
+      { key: 'name:question_1', label: 'Are you legally authorized to work in the country in which you are applying?', kind: 'radio', options: ['Yes', 'No'], value: '', required: true },
+      { key: 'name:question_2[]', label: 'Which offices could you work from?', kind: 'checks', options: ['London', 'Bucharest', 'Remote'], value: [], required: true },
+      { key: 'name:question_3', label: 'I agree to the privacy notice', kind: 'checkbox', value: '', required: true },
+      { key: 'name:question_4', label: 'Notice period', kind: 'text', value: '', required: true },
+      { key: 'name:first_name', label: 'First Name', kind: 'text', value: 'Jane', required: true },
+      { key: 'name:email', label: 'Email', kind: 'text', value: 'jane@example.com', required: true },
+      { key: 'name:question_5', label: 'Salary expectations', kind: 'text', value: '60,000 EUR', required: false },
+      { key: 'name:question_6', label: 'Why do you want to work here?', kind: 'long', value: 'I have built payment systems for three years and want to do it at scale.', required: true },
+      { key: 'name:resume', label: 'Resume/CV', kind: 'file', value: 'yes', required: true }
+    ] satisfies FormField[]
+  };
 </script>
 
 <svelte:head><title>Fill it for me · {role.title} · JobScanr</title></svelte:head>
@@ -185,7 +296,7 @@
 
   {#if ui.step === 'starting'}
     <div class="enter workspace" role="status">
-      <div class="browser" aria-hidden="true">
+      <div class="browser" aria-hidden="true" bind:this={browserBox}>
         <div class="chrome"><span class="one">{company} application form</span><span style="font-weight: 700; white-space: nowrap">Live view · you submit here</span></div>
         <div style="padding: 24px 32px 28px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px">
           <span class="skel-light" style="grid-column: span 2; width: 55%; height: 20px"></span>
@@ -213,59 +324,91 @@
       </aside>
     </div>
   {:else if ui.step === 'open'}
-    <div class="enter workspace">
-      <div style="flex: 999 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
-        {#if ui.captcha}
-          <div role="status" class="banner">{role.company_name} is asking for a captcha. Solve it in the form below.</div>
-        {/if}
-        <div class="browser">
-          <div class="chrome"><span class="one">{host}</span><span style="font-weight: 700; white-space: nowrap">Live view · you submit here</span></div>
-          <iframe
-            src={ui.liveViewUrl}
-            title="{company} application form, for you to review and submit"
-            sandbox="allow-same-origin allow-scripts"
-            allow="clipboard-read; clipboard-write"
-          ></iframe>
-        </div>
-      </div>
-      <aside class="helper">
-        <div class="hcard">
-          <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 12px">
-            <h2 class="hhead">Filled for you</h2>
-            {#if total}<span style="font-size: 14px; font-weight: 800">{ui.filled.length} of {total}</span>{/if}
-          </div>
-          {#if total}<div class="meter" aria-hidden="true"><span style="width: {Math.round((100 * ui.filled.length) / total)}%"></span></div>{/if}
-          <p class="hnote">
-            {ui.filled.length ? `${ui.filled.slice(0, 6).join(', ')}${ui.filled.length > 6 ? ' and more' : ''} are in.` : 'Your contact details and CV are in.'}
-          </p>
-        </div>
-        {#if ui.leftForUser.length}
-          <div class="hcard">
-            <h2 class="hhead"><span class="dot amber" aria-hidden="true"></span>Needs you · {ui.leftForUser.length}</h2>
-            <ul class="todo">
-              {#each ui.leftForUser as label, i (i)}<li><span>{label}</span><span class="req">Required</span></li>{/each}
-            </ul>
-          </div>
-        {/if}
-        {#each ui.drafts as d, i (d.label)}
-          <div class="hcard">
-            <h2 class="hhead">Check before you submit</h2>
-            <div style="display: flex; flex-direction: column; gap: 4px">
-              <span style="font-size: 14px; font-weight: 800; line-height: 1.4">{d.label}</span>
-              <span style="font-size: 12px; font-weight: 700; color: #9aa3b2">{d.busy ? 'Redrafting…' : d.redrafted ? 'Redrafted with your note' : 'Drafted from your CV'}</span>
+    {@const review = !phone || ui.view === 'review'}
+    {@const answering = !phone || ui.view === 'answer'}
+    <div class="enter workspace" class:phone-review={phone && review}>
+      {#if review}
+        <div class="liveside">
+          {#if phone}
+            <div class="reviewbar">
+              <button class="btn sm" type="button" onclick={() => show('answer')}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg>
+                Back to answers
+              </button>
+              <span class="hnote">Check the form, then tap its Submit. Change answers in Back to answers.</span>
             </div>
-            <label for="draftNote{i}" style="font-size: 13px; font-weight: 700; color: #c9cfda">Add a fact or steer it (optional)</label>
-            <textarea id="draftNote{i}" class="input" rows="3" maxlength="500" bind:value={d.note} placeholder="e.g. Mention the dashboards I built in my internship" style="min-height: 76px; font-size: 14px"></textarea>
-            <button class="btn sm" type="button" onclick={() => redraft(d)} aria-busy={d.busy}>
-              {#if d.busy}<span class="spin" aria-hidden="true"></span>{/if}
-              <span>{d.busy ? 'Redrafting…' : d.redrafted ? 'Redraft again' : 'Redraft'}</span>
-            </button>
-            {#if d.error}<p class="formmsg" role="alert">{d.error}</p>{/if}
-            <span style="font-size: 12px; line-height: 1.5; color: #9aa3b2">Only your CV and your note are used. The new text goes into the form.</span>
+            <div class="formnav" role="group" aria-label="Scroll the form">
+              <button class="btn sm" type="button" aria-label="Scroll the form up" onclick={() => scroll('up')}>Up</button>
+              <button class="btn sm" type="button" aria-label="Scroll the form down" onclick={() => scroll('down')}>Down</button>
+              <button class="btn sm" type="button" onclick={() => scroll('submit')}>Go to Submit</button>
+            </div>
+            <p class="hnote" role="status">{scrollNote}</p>
+          {/if}
+          {#if ui.captcha}
+            <div role="status" class="banner">{role.company_name} is asking for a captcha. Solve it in the form below.</div>
+          {/if}
+          <div class="browser">
+            <div class="chrome"><span class="one">{host}</span><span style="font-weight: 700; white-space: nowrap">Live view · you submit here</span></div>
+            {#if ui.liveViewUrl}
+              <iframe
+                src={ui.liveViewUrl}
+                title="{company} application form, for you to review and submit"
+                sandbox="allow-same-origin allow-scripts"
+                allow="clipboard-read; clipboard-write"
+              ></iframe>
+            {:else}
+              <div class="demo-live"><p class="hnote" style="color: #3a3f48">In a real session, {company} form appears here, filled in with your answers.</p></div>
+            {/if}
           </div>
-        {/each}
-        <p class="hnote">You press Submit in the form. When {role.company_name} shows its confirmation page, this role moves to Applied by itself.</p>
-      </aside>
+        </div>
+      {/if}
+      {#if answering}
+        <aside class="helper" aria-label="Your answers" tabindex="-1">
+          {#if phone && ui.captcha}
+            <div role="status" class="banner">{role.company_name} is asking for a captcha. Solve it in Review and submit.</div>
+          {/if}
+          <AnswerPanel
+            bind:fields={ui.fields}
+            leftForUser={ui.leftForUser}
+            similar={ui.similar}
+            drafted={ui.drafts.map((d) => d.label)}
+            {answer}
+            {search}
+            onbusy={(n) => (writing = n)}
+          >
+            {#snippet drafts()}
+              {#if ui.step === 'open'}
+                {#each ui.drafts as d, i (d.label)}
+                  <div class="hcard">
+                    <h2 class="hhead">Redraft with a note</h2>
+                    <div style="display: flex; flex-direction: column; gap: 4px">
+                      <span style="font-size: 14px; font-weight: 800; line-height: 1.4">{d.label}</span>
+                      <span style="font-size: 12px; font-weight: 700; color: #9aa3b2">{d.busy ? 'Redrafting…' : d.redrafted ? 'Redrafted with your note' : 'Drafted from your CV'}</span>
+                    </div>
+                    <label for="draftNote{i}" style="font-size: 13px; font-weight: 700; color: #c9cfda">Add a fact or steer it (optional)</label>
+                    <textarea id="draftNote{i}" class="input" rows="3" maxlength="500" bind:value={d.note} placeholder="e.g. Mention the dashboards I built in my internship" style="min-height: 76px; font-size: 14px"></textarea>
+                    <button class="btn sm" type="button" onclick={() => redraft(d)} aria-busy={d.busy}>
+                      {#if d.busy}<span class="spin" aria-hidden="true"></span>{/if}
+                      <span>{d.busy ? 'Redrafting…' : d.redrafted ? 'Redraft again' : 'Redraft'}</span>
+                    </button>
+                    {#if d.error}<p class="formmsg" role="alert">{d.error}</p>{/if}
+                    <span style="font-size: 12px; line-height: 1.5; color: #9aa3b2">Only your CV and your note are used. The new text goes into the form.</span>
+                  </div>
+                {/each}
+              {/if}
+            {/snippet}
+          </AnswerPanel>
+          <p class="hnote">
+            {ui.filled.length ? `${ui.filled.slice(0, 6).join(', ')}${ui.filled.length > 6 ? ' and more' : ''} are in. ` : ''}You press Submit in the form. When
+            {role.company_name} shows its confirmation page, this role moves to Applied by itself.
+          </p>
+          {#if phone}
+            <div class="nextbar">
+              <button class="btn btn-white" type="button" onclick={() => show('review')}>Review and submit</button>
+            </div>
+          {/if}
+        </aside>
+      {/if}
     </div>
   {:else if ui.step === 'done'}
     <div class="enter outcome" role="status">
@@ -281,7 +424,7 @@
       <p class="lead">{ui.text}</p>
       <div style="display: flex; gap: 10px; flex-wrap: wrap">
         <a class="btn btn-white" href={role.url} target="_blank" rel="noopener noreferrer">Apply on {company} site</a>
-        {#if !phone}<button class="btn" type="button" onclick={start}>Try again</button>{/if}
+        <button class="btn" type="button" onclick={start}>Try again</button>
       </div>
     </div>
   {/if}
