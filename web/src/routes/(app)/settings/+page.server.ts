@@ -6,6 +6,7 @@ import { checkCvFile } from '$lib/cvFile';
 import { safeHttpUrl } from '$lib/safeUrl';
 import { isEnabled } from '$lib/server/remoteApply/session';
 import { DEGREES, EEO_FIELDS, PREFER_NOT } from '$lib/eeo';
+import { gradYearBounds } from '$lib/graduation';
 import DEFAULTS from '../../../../../profile.json';
 
 // The matcher falls back to profile.json for an empty list, so show those defaults rather than an empty field.
@@ -151,7 +152,10 @@ function parseList(raw: FormDataEntryValue | null): string[] | undefined | null 
   return null;
 }
 
-export const load: PageServerLoad = async ({ locals }) => {
+// Every return path, the load error included, carries the graduation year limits the action checks (#184).
+export const load: PageServerLoad = async (event) => ({ ...(await loadSettings(event)), gradYear: gradYearBounds() });
+
+async function loadSettings({ locals }: { locals: App.Locals }) {
   if (isLiveUser(locals)) {
     const { data, error } = await locals.supabase
       .from('users')
@@ -214,7 +218,7 @@ export const load: PageServerLoad = async ({ locals }) => {
   }
 
   return { profile: MOCK_PROFILE, loadError: false, remoteApply: isEnabled(), answers: [] as SavedAnswer[] };
-};
+}
 
 export const actions: Actions = {
   savePreferences: async ({ request, locals }) => {
@@ -442,9 +446,9 @@ export const actions: Actions = {
       return fail(400, { error: `School and field of study can have at most ${MAX_TEXT_LENGTH} characters each.` });
     }
     if (degree && !DEGREES.some((d) => d.value === degree)) return fail(400, { error: 'Choose a degree from the list.' });
-    const maxYear = new Date().getUTCFullYear() + 10;
-    if (year && !(/^\d{4}$/.test(year) && +year >= 1950 && +year <= maxYear)) {
-      return fail(400, { error: `Graduation year must be a year from 1950 to ${maxYear}.` });
+    const { min: minYear, max: maxYear } = gradYearBounds();
+    if (year && !(/^\d{4}$/.test(year) && +year >= minYear && +year <= maxYear)) {
+      return fail(400, { error: `Graduation year must be a year from ${minYear} to ${maxYear}.` });
     }
     if (!isLiveUser(locals)) return DEMO_RESULT;
     const changes = { school, degree, field_of_study, graduation_year: year ? Number(year) : year };

@@ -13,6 +13,7 @@ import { build, normalizePath } from 'vite';
 
 const WEB = fileURLToPath(new URL('..', import.meta.url));
 const SELECT = normalizePath(fileURLToPath(new URL('../src/lib/components/Select.svelte', import.meta.url)));
+const GRADUATION = normalizePath(fileURLToPath(new URL('../src/lib/graduation.ts', import.meta.url)));
 const ORIGIN = 'http://select-fixture.test';
 const ENTRY = 'virtual:select-fixture';
 
@@ -23,6 +24,8 @@ const ENTRY_CODE = `
 import { mount } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import Select from ${JSON.stringify(SELECT)};
+import { gradYearBounds } from ${JSON.stringify(GRADUATION)};
+window.gradYearBounds = gradYearBounds;
 const degrees = [
   { value: '', label: 'Not set' },
   { value: 'bachelors', label: 'Bachelor’s' },
@@ -394,4 +397,47 @@ test('Settings wires all four dropdowns to the markDirty its panel oninput uses'
     assert.ok(tag, `a Settings dropdown with ${name}`);
     assert.match(tag, /\sonvaluechange=\{markDirty\}\s/, `${name} passes onvaluechange={markDirty}`);
   }
+});
+
+// #184: the browser's own range check, with limits from the real gradYearBounds at a fixed date. It proves the
+// browser blocks submitting before any action is posted; that Settings renders these limits is the source check below.
+test('an over-limit graduation year never submits; the limit and a blank year do', async (t) => {
+  const { page, errors } = await open(t);
+  const bounds = await page.evaluate(() => {
+    const { min, max } = window.gradYearBounds(new Date('2026-12-31T23:59:59.999Z'));
+    const form = document.createElement('form');
+    form.innerHTML = `<input id="grad" name="graduationYear" type="number" min="${min}" max="${max}" aria-label="Graduation year"><button id="grad-save">Save</button>`;
+    window.submits = [];
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      window.submits.push(new FormData(form).get('graduationYear'));
+    });
+    document.body.append(form);
+    return { min, max };
+  });
+  assert.deepEqual(bounds, { min: 1950, max: 2036 });
+
+  await page.fill('#grad', '2037');
+  await page.click('#grad-save');
+  assert.deepEqual(await page.evaluate(() => window.submits), [], 'max + 1 is stopped before submit');
+  assert.equal(await page.evaluate(() => document.getElementById('grad').validity.rangeOverflow), true);
+
+  await page.fill('#grad', '2036');
+  await page.click('#grad-save');
+  await page.fill('#grad', '');
+  await page.click('#grad-save');
+  assert.deepEqual(await page.evaluate(() => window.submits), ['2036', ''], 'the limit and a blank year submit');
+  assert.deepEqual(errors, []);
+});
+
+// Source wiring only (#184): Settings takes the year limits from its server load and the action checks the same
+// helper. The behaviour of both is covered in settings-actions.test.mjs.
+test('Settings year input and saveEducation both use the shared graduation year limits', async () => {
+  const page = await readFile(new URL('../src/routes/(app)/settings/+page.svelte', import.meta.url), 'utf8');
+  const server = await readFile(new URL('../src/routes/(app)/settings/+page.server.ts', import.meta.url), 'utf8');
+  assert.match(page, /name="graduationYear" type="number" min=\{data\.gradYear\.min\} max=\{data\.gradYear\.max\}/);
+  assert.doesNotMatch(page, /max="2100"/);
+  assert.match(server, /gradYear: gradYearBounds\(\)/, 'the load adds the limits to every return');
+  assert.match(server, /const \{ min: minYear, max: maxYear \} = gradYearBounds\(\);/, 'saveEducation checks the same limits');
+  assert.doesNotMatch(server, /getUTCFullYear\(\)/, 'no second copy of the year arithmetic');
 });

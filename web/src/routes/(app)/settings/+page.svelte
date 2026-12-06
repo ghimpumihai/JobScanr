@@ -320,7 +320,7 @@
                   <Select name="degree" labelledby="lbl-degree" onvaluechange={markDirty} value={profile?.education?.degree ?? ''} options={[{ value: '', label: 'Not set' }, ...DEGREES]} />
                 </label>
                 <label class="field">Field of study<input class="input" name="fieldOfStudy" maxlength="120" value={profile?.education?.field_of_study ?? ''} /></label>
-                <label class="field">Graduation year<input class="input" name="graduationYear" type="number" min="1950" max="2100" value={profile?.education?.graduation_year ?? ''} /></label>
+                <label class="field">Graduation year<input class="input" name="graduationYear" type="number" min={data.gradYear.min} max={data.gradYear.max} value={profile?.education?.graduation_year ?? ''} /></label>
               </div>
             </div>
             <div style="display: flex; justify-content: flex-end; padding-top: 20px; border-top: 1px solid #1d2026">
