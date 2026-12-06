@@ -1,6 +1,9 @@
 <script lang="ts">
   // Custom dropdown replacing the native <select>; a hidden input keeps FormData working.
   // Focus stays on the button; the highlighted option is announced through aria-activedescendant (#176).
+  // A user's changed choice fires one bubbling `input` from the hidden input, as typing would, so form-level listeners
+  // such as the Settings unsaved-changes guard hear it (#180). Code-driven value changes stay silent.
+  import { flushSync } from 'svelte';
   type Option = { value: string; label: string };
   let {
     name,
@@ -14,6 +17,7 @@
   let open = $state(false);
   let active = $state(0);
   let root: HTMLDivElement;
+  let hidden: HTMLInputElement;
   const selected = $derived(options.find((o) => o.value === value));
 
   function show() {
@@ -23,8 +27,12 @@
   }
   function pick(i: number) {
     const o = options[i];
-    if (o) value = o.value;
+    const changed = !!o && o.value !== value;
+    if (changed) value = o.value;
     open = false;
+    if (!changed) return;
+    flushSync(); // the hidden input, the button and any bound parent state hold the new choice before anyone hears
+    if (hidden?.isConnected) hidden.dispatchEvent(new Event('input', { bubbles: true }));
   }
   function onkeydown(e: KeyboardEvent) {
     if (e.key === 'Tab') return void (open = false);
@@ -48,7 +56,7 @@
 <svelte:window onpointerdown={(e) => { if (open && !root.contains(e.target as Node)) open = false; }} />
 
 <div class="dd" bind:this={root}>
-  <input type="hidden" {name} {value} />
+  <input type="hidden" {name} {value} bind:this={hidden} />
   <button
     type="button"
     class="input dd-btn"
