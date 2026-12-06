@@ -391,3 +391,29 @@ def test_apply_fixes_rejects_malformed_identifiers():
     }
     updated, fixed = apply_fixes_to_companies(companies, [bad])
     assert fixed == 0 and updated[0]["ats_identifier"] == "globex" and bad["status"] == "unrecoverable"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("scoped", [True, False])
+async def test_link_fixer_obeys_model_scoped_and_shared_throttles(scoped):
+    import httpx
+
+    from jobs.groq_routing import GroqCooldowns
+
+    message = "Rate limit reached for model primary in organization test" if scoped else "Organization-wide quota"
+    response = httpx.Response(429, json={"error": {"message": message}}, headers={"retry-after": "86400"})
+    ok = httpx.Response(200, json={"choices": [{"message": {"content": '{"reason": "inconclusive"}'}}]})
+    client = AsyncMock()
+    client.__aenter__.return_value = client
+    client.post.side_effect = [response, ok, ok]
+    with (
+        patch("scripts.ai_fixer.httpx.AsyncClient", return_value=client),
+        patch("scripts.ai_fixer.GROQ_MODELS", ["primary", "backup"]),
+        patch("scripts.ai_fixer._groq_cooldowns", GroqCooldowns()),
+    ):
+        expected = {"reason": "inconclusive"} if scoped else None
+        assert await analyze_with_groq("Acme", [], groq_api_key="test-key") == expected
+        assert await analyze_with_groq("Next Acme", [], groq_api_key="test-key") == expected
+    assert [c.kwargs["json"]["model"] for c in client.post.await_args_list] == (
+        ["primary", "backup", "backup"] if scoped else ["primary"]
+    )

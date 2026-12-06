@@ -344,11 +344,11 @@ async def test_an_exhausted_question_trips_the_breaker_for_the_rest_of_the_run()
         patch("jobs.apply.fill_plan._load_cv_text", return_value=CV),
         patch("jobs.apply.llm_answers.asyncio.sleep", new_callable=AsyncMock),
     ):
-        async with _groq(responses=[httpx.Response(429)] * 3, requests=requests) as client:
+        async with _groq(responses=[httpx.Response(429)], requests=requests) as client:
             drafter = fill_plan.Drafter(client, "k")
             await fill_plan.add_drafts(first, None, DRAFT_USER, "JD", drafter)
             await fill_plan.add_drafts(second, None, DRAFT_USER, "JD", drafter)
-    assert len(requests) == 3 and drafter.tripped
+    assert len(requests) == 1 and drafter.tripped
     assert first["for_user"][0]["draft_status"] == "unanswered"
     assert first["for_user"][0]["draft_reason"] == "rate_limit_exceeded"
     assert "draft_status" not in first["for_user"][1]  # tried again on the next run
@@ -782,3 +782,19 @@ def test_one_users_backlog_cannot_take_the_whole_groq_budget():
     assert drafter.can_call(2) and drafter.calls_left == fill_plan.GROQ_CALLS_PER_RUN - fill_plan.GROQ_CALLS_PER_USER
     drafter.calls_left = 0
     assert not drafter.can_call(2)  # the whole run's budget still applies
+
+
+@pytest.mark.anyio
+async def test_throttled_similarity_keeps_exact_answers_and_defers_unmatched_questions():
+    primary = fill_plan.llm_answers.DEFAULT_MODEL
+    entries = [
+        _personal("Expected salary?"),
+        _personal("What are your salary expectations?", "question_8"),
+        _personal("When can you start?", "question_9"),
+    ]
+    throttled = httpx.Response(429, json={"error": {"message": f"Rate limit reached for model {primary}"}})
+    entries, new, requests, drafter = await _link(entries, [SALARY], [throttled])
+    assert len(requests) == 1 and not drafter.tripped and drafter.matching_paused
+    assert entries[1]["memory_match"] == "exact"
+    assert "memory_id" not in entries[0] and "memory_id" not in entries[2]
+    assert new == []
