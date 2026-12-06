@@ -1,6 +1,8 @@
 import asyncio
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import jobs.enrich as enrich
 
 
@@ -110,38 +112,52 @@ def test_workday_public_url_construction():
     )
 
 
-def test_extract_compensation_formats():
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("Salary: €48k – €55k per year", "€48k–€55k", id="eur-k-range-en-dash"),
+        pytest.param("paying $120,000-$140,000 annually", "$120,000-$140,000", id="usd-range-annual"),
+        pytest.param("£40 - 45k depending on experience", "£40-45k", id="gbp-short-range"),
+        pytest.param("annual salary £67,575 plus benefits", "£67,575", id="gbp-annual-single"),
+        pytest.param("€48k starting salary", "€48k", id="eur-k-single"),
+        pytest.param("compensation: $120,000-$140,000", "$120,000-$140,000", id="usd-range-labelled"),
+    ],
+)
+def test_extract_compensation_exact(text, expected):
     from jobs.enrich import extract_compensation as x
 
-    assert x("Salary: €48k – €55k per year") == "€48k–€55k"
-    assert x("paying $120,000-$140,000 annually") == "$120,000-$140,000"
-    assert x("£40 - 45k depending on experience") == "£40-45k"
+    assert x(text) == expected
+
+
+# the Alan false positive that motivated this rule:
+ALAN_COMPANY_METRICS = (
+    "We already partner with 40K+ companies of all sizes, serving more "
+    "than 1M+ members, and have reached €800M+ in ARR. As an intern "
+    "you will write python."
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("no comp info here", id="no-compensation"),
+        pytest.param(None, id="none-input"),
+        pytest.param(ALAN_COMPANY_METRICS, id="alan-company-metrics"),
+        pytest.param("raised $2B+ to build robots", id="funding-billions"),
+        pytest.param("tutoring role, €15-20/hour", id="hourly-rate"),
+        pytest.param("stipend of €800 per month", id="monthly-stipend"),
+    ],
+)
+def test_extract_compensation_returns_none(text):
+    from jobs.enrich import extract_compensation as x
+
+    assert x(text) is None
+
+
+def test_extract_compensation_eur_to_range_detected():
+    from jobs.enrich import extract_compensation as x
+
     assert x("EUR 50,000 to 60,000") is not None
-    assert x("no comp info here") is None
-    assert x(None) is None
-
-
-def test_extract_compensation_rejects_company_metrics():
-    from jobs.enrich import extract_compensation as x
-
-    # the Alan false positive that motivated this rule:
-    alan = (
-        "We already partner with 40K+ companies of all sizes, serving more "
-        "than 1M+ members, and have reached €800M+ in ARR. As an intern "
-        "you will write python."
-    )
-    assert x(alan) is None
-    assert x("raised $2B+ to build robots") is None
-    assert x("tutoring role, €15-20/hour") is None
-    assert x("stipend of €800 per month") is None
-
-
-def test_extract_compensation_accepts_real_salaries():
-    from jobs.enrich import extract_compensation as x
-
-    assert x("annual salary £67,575 plus benefits") == "£67,575"
-    assert x("€48k starting salary") == "€48k"
-    assert x("compensation: $120,000-$140,000") == "$120,000-$140,000"
 
 
 def test_match_pipeline_extracts_salary_into_matches(monkeypatch):
