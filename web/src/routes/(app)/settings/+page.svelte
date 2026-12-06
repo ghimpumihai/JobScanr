@@ -296,11 +296,11 @@
                 <label class="field">Portfolio<input class="input" name="portfolio" type="url" placeholder="https://" value={profile?.portfolio ?? ''} /></label>
                 <label class="field">Years of experience<input class="input" name="yearsExperience" type="number" min="0" max="50" value={profile?.years_experience ?? ''} /></label>
                 <label class="field">Notice period (days)<input class="input" name="noticePeriodDays" type="number" min="0" max="365" value={profile?.notice_period_days ?? ''} /></label>
-                <label class="field">Allowed to work in your target countries?
-                  <Select name="workAuth" value={profile?.work_authorization ?? ''} options={[{ value: '', label: 'Not set' }, { value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }]} />
+                <label class="field"><span id="lbl-workAuth">Allowed to work in your target countries?</span>
+                  <Select name="workAuth" labelledby="lbl-workAuth" value={profile?.work_authorization ?? ''} options={[{ value: '', label: 'Not set' }, { value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }]} />
                 </label>
-                <label class="field">Need visa sponsorship, now or later?
-                  <Select name="requiresSponsorship" value={profile?.requires_sponsorship ?? ''} options={[{ value: '', label: 'Not set' }, { value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }]} />
+                <label class="field"><span id="lbl-requiresSponsorship">Need visa sponsorship, now or later?</span>
+                  <Select name="requiresSponsorship" labelledby="lbl-requiresSponsorship" value={profile?.requires_sponsorship ?? ''} options={[{ value: '', label: 'Not set' }, { value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }]} />
                 </label>
               </div>
               <p class="help">
@@ -313,8 +313,8 @@
               <p class="help">Your highest degree. Fill it for me picks the matching school and degree in the form’s lists.</p>
               <div class="two">
                 <label class="field">School or university<input class="input" name="school" maxlength="120" value={profile?.education?.school ?? ''} /></label>
-                <label class="field">Degree
-                  <Select name="degree" value={profile?.education?.degree ?? ''} options={[{ value: '', label: 'Not set' }, ...DEGREES]} />
+                <label class="field"><span id="lbl-degree">Degree</span>
+                  <Select name="degree" labelledby="lbl-degree" value={profile?.education?.degree ?? ''} options={[{ value: '', label: 'Not set' }, ...DEGREES]} />
                 </label>
                 <label class="field">Field of study<input class="input" name="fieldOfStudy" maxlength="120" value={profile?.education?.field_of_study ?? ''} /></label>
                 <label class="field">Graduation year<input class="input" name="graduationYear" type="number" min="1950" max="2100" value={profile?.education?.graduation_year ?? ''} /></label>
@@ -334,8 +334,8 @@
           <form onsubmit={submitForm('eeo', 'saveEeo')}>
             <div class="two" style="margin-top: 20px">
               {#each Object.entries(EEO_FIELDS) as [key, options] (key)}
-                <label class="field">{EEO_LABELS[key as keyof typeof EEO_FIELDS]}
-                  <Select name={key} bind:value={eeo[key]} {options} />
+                <label class="field"><span id="lbl-{key}">{EEO_LABELS[key as keyof typeof EEO_FIELDS]}</span>
+                  <Select name={key} labelledby="lbl-{key}" bind:value={eeo[key]} {options} />
                 </label>
               {/each}
             </div>
