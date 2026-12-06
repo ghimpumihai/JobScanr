@@ -3,7 +3,7 @@ import type { PageServerLoad, Actions } from './$types';
 import type { ApplicationRecord, ApplicationStatus, ATSPlatform } from '$lib/types';
 import { isSupabaseConfigured } from '$lib/supabase/server';
 import { safeHttpUrl } from '$lib/safeUrl';
-import { checkSession, DAILY_CAP, isEnabled, RemoteError, startSession } from '$lib/server/remoteApply/session';
+import { answerField, checkSession, DAILY_CAP, isEnabled, RemoteError, startSession, viewSize } from '$lib/server/remoteApply/session';
 import { redraft } from '$lib/server/remoteApply/redraft';
 import { consentToken, hasConsent } from '$lib/server/remoteApply/consent';
 
@@ -261,10 +261,22 @@ export const actions: Actions = {
     if (/^\d{1,15}$/.test(idRaw) && isLiveUser(locals) && !hasConsent(locals.user!.id, Number(idRaw), consent)) {
       return fail(403, { error: 'Agree to Fill it for me in the Inbox first.' });
     }
-    return remote(request, locals, (sb, id) => startSession(sb, locals.user!.id, id));
+    const size = viewSize(form.get('vw')?.toString(), form.get('vh')?.toString());
+    return remote(request, locals, (sb, id) => startSession(sb, locals.user!.id, id, size));
   },
   remotePoll: ({ request, locals }) => remote(request, locals, (sb, id) => checkSession(sb, id)),
   remoteEnd: ({ request, locals }) => remote(request, locals, (sb, id) => checkSession(sb, id, true)),
+  // The answer panel: one answer typed into the remote form (`set`), or a search's options (`search`). `id` is the
+  // session; `list=1` sends a checkbox group's ticked options as repeated `value`s.
+  remoteAnswer: async ({ request, locals }) => {
+    const form = await request.clone().formData(); // remote() reads the body for the id
+    const key = form.get('key')?.toString() ?? '';
+    const values = form.getAll('value').map(String);
+    const value = form.get('list') === '1' ? values : (values[0] ?? '');
+    const mode = form.get('mode') === 'search' ? 'search' : 'set';
+    const query = form.get('query')?.toString(); // a search field's query, when its chosen option is set
+    return remote(request, locals, (sb, id) => answerField(sb, locals.user!.id, id, key, value, mode, query));
+  },
   // Redraft with a note (#142): `id` is the remote session; the note is sent to Groq once and never stored.
   remoteRedraft: async ({ request, locals }) => {
     const form = await request.clone().formData(); // remote() reads the body for the id

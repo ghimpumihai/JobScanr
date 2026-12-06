@@ -28,6 +28,25 @@ export interface ForUserField {
   memory_match?: 'exact' | 'similar';
   /** The saved answer, set by session.ts at fill time; never stored in the plan. */
   memory_answer?: string;
+  /** A dropdown's option labels from the ATS question API (Greenhouse renders them only once opened). */
+  options?: string[];
+}
+
+export type FieldKind = 'text' | 'long' | 'select' | 'radio' | 'checks' | 'checkbox' | 'search' | 'file';
+
+/** A form field as read back from the page, for the answer panel. Text comes from the employer's page: show it as text. */
+export interface FormField {
+  /** 'name:<name>', 'id:<id>' or 'label:<question key>': finds the field again on a later request. */
+  key: string;
+  label: string;
+  kind: FieldKind;
+  /** select, radio and checks only. */
+  options?: string[];
+  /** The option label for select and radio, the ticked labels for checks, 'yes' or '' for a checkbox. */
+  value: string | string[];
+  required: boolean;
+  /** Equal-opportunity question: its value is never logged or stored. */
+  eeo?: boolean;
 }
 
 export interface FillPlan {
@@ -69,6 +88,8 @@ export interface FillResult {
   remembered: { label: string; similar: boolean }[];
   /** Labels of required fields still empty after the fill, whether planned or not (#137). */
   required: string[];
+  /** Every field as read back after the fill, for the answer panel; empty when reading the form failed. */
+  fields: FormField[];
   cvAttached: boolean;
   /** Labels of the fields filled for the user (planned, saved answers, profile, CV), never drafts; labels only. */
   labels: string[];
@@ -88,6 +109,10 @@ interface Control {
   prompts: string[];
   /** A checkbox's value attribute (a multi-select option id); empty for other controls. */
   value: string;
+  /** A select's option labels; empty for other controls. */
+  options: string[];
+  /** What the control holds now: its value, a select's chosen label, or 'yes' / '' for a checkbox or radio. */
+  current: string;
   visible: boolean;
   /** A radio's question: its fieldset's legend, or the fieldset's own label (Ashby). Empty for other controls. */
   group: string;
@@ -199,6 +224,23 @@ export function educationChoice(labels: string[], wanted: string[]): number {
   return -1;
 }
 
+/**
+ * Index of the option `wanted` names, or -1: the same text (case, spaces and punctuation aside), else the one option
+ * that starts with it as whole words ("Yes" picks "Yes, I am authorized", never "Yesterday"). Never guesses between two,
+ * and never prefix-matches a bare number.
+ */
+export function optionChoice(labels: string[], wanted: string): number {
+  const w = normalizeQuestion(wanted);
+  if (!w) return -1;
+  const norm = labels.map(normalizeQuestion);
+  const exact = norm.indexOf(w);
+  if (exact >= 0) return exact;
+  // Words only: a number is a value, not a label prefix ("3" years is not the "3-5" option).
+  if (!/\p{L}/u.test(w)) return -1;
+  const prefix = norm.flatMap((l, i) => (l.startsWith(`${w} `) ? [i] : []));
+  return prefix.length === 1 ? prefix[0] : -1;
+}
+
 // Education fields by name: their own labels vary ("Search schools..." is all Ashby's School box has).
 const EDUCATION_LABELS: Partial<Record<StandardKey, string>> = { school: 'School', degree: 'Degree', field_of_study: 'Field of study', graduation_year: 'Graduation year' };
 const DECLINE = new RegExp(EEO.decline, 'i');
@@ -282,6 +324,15 @@ async function listControls(page: Page): Promise<Control[]> {
         text,
         prompts,
         value: e.type === 'checkbox' ? e.value : '',
+        options: e.tagName === 'SELECT' ? Array.from((e as unknown as HTMLSelectElement).options).map((o) => o.label) : [],
+        current:
+          e.type === 'checkbox' || e.type === 'radio'
+            ? (e.checked ? 'yes' : '')
+            : e.tagName === 'SELECT'
+              ? ((e as unknown as HTMLSelectElement).selectedOptions[0]?.label ?? '')
+              : e.type === 'file'
+                ? (e.files?.length ? 'yes' : '')
+                : e.value,
         // File inputs are usually hidden behind a styled button; they still accept files.
         visible: e.type === 'file' || (style.visibility !== 'hidden' && style.display !== 'none' && rect.width > 0 && rect.height > 0),
         group: clean(question?.textContent ?? null)
@@ -309,37 +360,26 @@ async function clickOption(option: Locator): Promise<void> {
   await option.click({ timeout: ACTION_MS });
 }
 
-/** Opens the dropdown and picks the option whose text is exactly `label`; otherwise closes it and reports false. */
-async function pickOption(page: Page, el: Locator, label: string): Promise<boolean> {
-  try {
-    await el.click({ timeout: ACTION_MS }); // opens the list; a combobox input never submits
-    // Search only the list this dropdown controls (react-select names it once open), and only ARIA options: native
-    // <option>s of other <select>s also have the option role and would be found first.
-    const listId = (await el.getAttribute('aria-controls', { timeout: STEP_MS })) ?? (await el.getAttribute('aria-owns', { timeout: STEP_MS }));
-    const scope = listId ? page.locator(`[id="${listId.replace(/["\\]/g, '\\$&')}"]`) : page;
-    const wanted = label.trim().replace(/\s+/g, ' ').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const name = new RegExp(`^${wanted}$`, 'i'); // the whole text, any case, spaces trimmed as exact: true did
-    const option = scope.getByRole('option', { name }).and(page.locator('[role="option"]')).first();
-    // The list renders a moment after the click; only type when it still shows no such option (search-style lists).
-    const shown = await option.waitFor({ state: 'visible', timeout: 1000 }).then(() => true, () => false);
-    if (!shown) await el.pressSequentially(label, { timeout: ACTION_MS });
-    await option.waitFor({ state: 'visible', timeout: STEP_MS });
-    await clickOption(option);
-    return true;
-  } catch {
-    // No exact option (for example a city search with longer names): close the list, leave it for the user.
-    await el.press('Escape', { timeout: STEP_MS }).catch(() => {});
-    await el.fill('', { timeout: STEP_MS }).catch(() => {});
-    return false;
-  }
+/** The options of the list an open dropdown controls (react-select names it once open), else of the whole page. */
+async function optionList(page: Page, el: Locator) {
+  const listId = (await el.getAttribute('aria-controls', { timeout: STEP_MS })) ?? (await el.getAttribute('aria-owns', { timeout: STEP_MS }));
+  const scope = listId ? page.locator(`[id="${listId.replace(/["\\]/g, '\\$&')}"]`) : page;
+  // Only ARIA options: native <option>s of other <select>s also have the option role and would be found first.
+  return { scope, options: scope.getByRole('option').and(page.locator('[role="option"]')) };
 }
 
 /**
  * Picks the option `choose` names among a dropdown's options, typing `typed` first for search lists (Greenhouse
- * School). A list that loads after typing is read again until the option shows, for a bounded time. Nothing chosen:
- * the list is closed and the field left empty.
+ * School), or with `typeIfMissing` only when the list opens without such an option. A list that loads after typing is
+ * read again until the option shows, for a bounded time. Nothing chosen: the list is closed and the field left empty.
  */
-async function pickBy(page: Page, control: Control, choose: (labels: string[]) => number, typed?: string): Promise<boolean> {
+async function pickBy(
+  page: Page,
+  control: Control,
+  choose: (labels: string[]) => number,
+  typed?: string,
+  typeIfMissing = false
+): Promise<boolean> {
   const el = byTag(page, control.index);
   if (control.tag === 'select') {
     try {
@@ -352,15 +392,20 @@ async function pickBy(page: Page, control: Control, choose: (labels: string[]) =
   }
   try {
     await el.click({ timeout: ACTION_MS });
-    const listId = (await el.getAttribute('aria-controls', { timeout: STEP_MS })) ?? (await el.getAttribute('aria-owns', { timeout: STEP_MS }));
-    const scope = listId ? page.locator(`[id="${listId.replace(/["\\]/g, '\\$&')}"]`) : page;
-    const options = scope.getByRole('option').and(page.locator('[role="option"]'));
-    if (typed) await el.pressSequentially(typed, { timeout: ACTION_MS });
+    const { scope, options } = await optionList(page, el);
+    const texts = async () => (await options.allInnerTexts()).map((t) => t.trim());
+    let type = Boolean(typed);
+    if (typed && typeIfMissing) {
+      // The list renders a moment after the click; type only when it still shows no such option.
+      await options.first().waitFor({ state: 'visible', timeout: 1000 }).catch(() => {});
+      type = choose(await texts()) < 0;
+    }
+    if (typed && type) await el.pressSequentially(typed, { timeout: ACTION_MS });
     const deadline = Date.now() + STEP_MS;
     let labels: string[] = [];
     let index = -1;
     for (;;) {
-      labels = (await options.allInnerTexts()).map((t) => t.trim());
+      labels = await texts();
       index = choose(labels);
       if (index >= 0 || Date.now() > deadline) break;
       await page.waitForTimeout(250);
@@ -380,59 +425,168 @@ async function pickBy(page: Page, control: Control, choose: (labels: string[]) =
 
 const boolish = (v: string | number | boolean) => typeof v === 'boolean' || v === 'true' || v === 'false';
 
+interface RawField {
+  tag: string;
+  type: string;
+  role: string;
+  name: string;
+  id: string;
+  label: string;
+  /** A radio's or checkbox's own label: its option. */
+  option: string;
+  required: boolean;
+  value: string;
+  options: string[];
+  /** The control's tag from the last listControls. */
+  mark: string;
+  /** False for a combobox that gives no sign of a choice (no placeholder link): its empty value may be wrong. */
+  sure: boolean;
+}
+
+const READ_MS = 5000;
+const LABEL_MAX = 300;
+const OPTION_MAX = 200;
+const OPTIONS_MAX = 300;
+
+export const isEmpty = (value: string | string[]) => (Array.isArray(value) ? value.length === 0 : value === '');
+/** A required field with nothing in it: the answer panel's "Needs you". */
+export const needsAnswer = (f: FormField) => f.required && isEmpty(f.value);
+
 /**
- * Labels of required fields that are still empty (#137). Greenhouse's question API leaves out built-in fields
- * (Country, Phone, Education), so the plan cannot list them; the live form can. A checkbox or radio group counts
- * once, under its legend.
+ * Every visible field of the form with its label, kind, options and current value, plus the tags (from the last
+ * listControls) of its controls. Radios and checkboxes sharing a name are one field. `hints` gives a combobox's options
+ * by field name or id (from the fill plan); one without them is a search field. Bounded at READ_MS.
  */
-async function requiredEmpty(page: Page): Promise<string[]> {
-  return page.locator(CONTROLS).evaluateAll((els) => {
-    const text = (s: string | null | undefined) => (s ?? '').replace(/[*✱]/g, '').replace(/\s+/g, ' ').trim();
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const e of els as HTMLInputElement[]) {
-      const box = e.type === 'checkbox' || e.type === 'radio';
-      const group = box ? e.closest('fieldset') : null;
-      const required = e.required || e.getAttribute('aria-required') === 'true' || group?.getAttribute('aria-required') === 'true';
-      // aria-hidden: react-select's own stand-in input that carries `required` for the browser.
-      if (!required || e.disabled || e.type === 'hidden' || e.getAttribute('aria-hidden') === 'true') continue;
-      const rect = e.getBoundingClientRect();
-      const style = getComputedStyle(e);
-      if (e.type !== 'file' && (style.visibility === 'hidden' || style.display === 'none' || !rect.width || !rect.height)) continue;
-      let empty: boolean;
-      if (box) {
-        if (e.name && seen.has(e.name)) continue;
-        if (e.name) seen.add(e.name);
-        empty = !(e.name ? els.filter((p) => (p as HTMLInputElement).name === e.name) : [e]).some((p) => (p as HTMLInputElement).checked);
-      } else if (e.type === 'file') {
-        empty = !e.files?.length;
-      } else if (e.getAttribute('role') === 'combobox') {
-        // react-select keeps its input empty once an option is chosen; it points aria-describedby at its placeholder
-        // only while nothing is chosen.
-        const described = (e.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean);
-        empty = e.value === '' && (!described.length || described.some((id) => id.includes('placeholder') && document.getElementById(id)));
-      } else {
-        empty = e.value.trim() === '';
+async function readAll(page: Page, hints: Record<string, string[]> = {}): Promise<{ field: FormField; marks: string[]; sure: boolean }[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const raw = await Promise.race([
+    page.locator(CONTROLS).evaluateAll((els, tag) => {
+      const text = (s: string | null | undefined) => (s ?? '').replace(/[*✱]/g, '').replace(/\s+/g, ' ').trim();
+      const out: RawField[] = [];
+      for (const e of els as HTMLInputElement[]) {
+        const type = (e.getAttribute('type') ?? '').toLowerCase();
+        // aria-hidden: react-select's own stand-in input that carries `required` for the browser.
+        if (e.disabled || ['hidden', 'submit', 'button', 'image', 'reset'].includes(type) || e.getAttribute('aria-hidden') === 'true') continue;
+        const rect = e.getBoundingClientRect();
+        const style = getComputedStyle(e);
+        // File inputs are usually hidden behind a styled button; they still take files.
+        if (type !== 'file' && (style.visibility === 'hidden' || style.display === 'none' || !rect.width || !rect.height)) continue;
+        const box = type === 'checkbox' || type === 'radio';
+        const group = box ? e.closest('fieldset') : null;
+        const required = e.required || e.getAttribute('aria-required') === 'true' || group?.getAttribute('aria-required') === 'true';
+        // Greenhouse names its label twice (for= and aria-labelledby): each element once.
+        const named = new Set<Element | null>([
+          ...Array.from(e.labels ?? []),
+          ...(e.getAttribute('aria-labelledby') ?? '').split(/\s+/).map((id) => (id ? document.getElementById(id) : null))
+        ]);
+        const own = text([...named].map((l) => l?.textContent ?? '').join(' '));
+        const label =
+          text(group?.querySelector('legend')?.textContent) ||
+          // Lever: the question sits beside its controls; a box's own label is just the option ("Yes").
+          text(e.closest('.application-question')?.querySelector('.application-label')?.textContent) ||
+          // Ashby: a group's question is the fieldset's label that belongs to no box.
+          text(Array.from(group?.querySelectorAll('label') ?? []).find((l) => !(l as HTMLLabelElement).control?.matches('input[type=radio], input[type=checkbox]'))?.textContent) ||
+          own ||
+          text(e.getAttribute('aria-label')) ||
+          text(e.getAttribute('placeholder')) ||
+          e.name ||
+          e.id;
+        const tagName = e.tagName.toLowerCase();
+        const options: string[] = [];
+        let value: string;
+        let sure = true;
+        if (box || type === 'file') {
+          value = (box ? e.checked : Boolean(e.files?.length)) ? 'yes' : '';
+        } else if (tagName === 'select') {
+          const select = e as unknown as HTMLSelectElement;
+          for (const o of Array.from(select.options)) if (o.value !== '') options.push(text(o.label)); // not "--" / "Select..."
+          value = select.value === '' ? '' : text(select.selectedOptions[0]?.label);
+        } else if (e.getAttribute('role') === 'combobox') {
+          // react-select keeps its input empty once an option is chosen; it points aria-describedby at its placeholder
+          // only while nothing is chosen, and shows the choice beside the input.
+          const described = (e.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean);
+          const empty = e.value === '' && (!described.length || described.some((id) => id.includes('placeholder') && document.getElementById(id)));
+          const shown = e.closest('[class*="control"]')?.querySelector('[class*="singleValue"], [class*="single-value"]')?.textContent;
+          value = empty ? '' : text(e.value) || text(shown) || '(chosen)';
+          sure = described.length > 0 || e.value !== '';
+        } else {
+          value = e.value;
+        }
+        out.push({
+          tag: tagName,
+          type,
+          role: (e.getAttribute('role') ?? '').toLowerCase(),
+          name: e.name ?? '',
+          id: e.id ?? '',
+          label,
+          option: box ? own || text(e.getAttribute('aria-label')) || e.value : '',
+          required,
+          value,
+          options,
+          mark: e.getAttribute(tag) ?? '',
+          sure
+        });
       }
-      if (!empty) continue;
-      // Greenhouse names its label twice (for= and aria-labelledby): each element once.
-      const named = new Set<Element | null>([
-        ...Array.from(e.labels ?? []),
-        ...(e.getAttribute('aria-labelledby') ?? '').split(/\s+/).map((id) => (id ? document.getElementById(id) : null))
-      ]);
-      const label =
-        text(group?.querySelector('legend')?.textContent) ||
-        // Lever: the question sits beside its controls; a box's own label is just the option ("Yes").
-        text(e.closest('.application-question')?.querySelector('.application-label')?.textContent) ||
-        text([...named].map((l) => l?.textContent ?? '').join(' ')) ||
-        text(e.getAttribute('aria-label')) ||
-        text(e.getAttribute('placeholder')) ||
-        e.name ||
-        e.id;
-      if (label) out.push(label);
+      return out;
+    }, TAG),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('reading the form timed out')), READ_MS);
+    })
+  ]).finally(() => clearTimeout(timer));
+
+  // One entry per field: radios and checkboxes sharing a name are one question.
+  const fields: RawField[][] = [];
+  const groups = new Map<string, RawField[]>();
+  for (const r of raw) {
+    const box = r.type === 'radio' || r.type === 'checkbox';
+    const existing = box && r.name ? groups.get(r.name) : undefined;
+    if (existing) existing.push(r);
+    else {
+      const members = [r];
+      if (box && r.name) groups.set(r.name, members);
+      fields.push(members);
     }
-    return out;
+  }
+  const singleNames = new Map<string, number>();
+  for (const [r] of fields) if (r.name) singleNames.set(r.name, (singleNames.get(r.name) ?? 0) + 1);
+  const names: Record<string, string> = EEO.names;
+  const cap = (o: string[]) => o.slice(0, OPTIONS_MAX).map((t) => t.slice(0, OPTION_MAX));
+
+  return fields.map((members) => {
+    const [r] = members;
+    const label = r.label.slice(0, LABEL_MAX);
+    const hint = hints[r.name] ?? hints[r.id];
+    let kind: FieldKind;
+    let options: string[] | undefined;
+    let value: string | string[] = r.value;
+    if (r.type === 'radio') {
+      kind = 'radio';
+      options = cap(members.map((m) => m.option));
+      value = members.find((m) => m.value)?.option ?? '';
+    } else if (r.type === 'checkbox' && members.length > 1) {
+      kind = 'checks';
+      options = cap(members.map((m) => m.option));
+      value = members.filter((m) => m.value).map((m) => m.option);
+    } else if (r.type === 'checkbox') kind = 'checkbox';
+    else if (r.type === 'file') kind = 'file';
+    else if (r.tag === 'textarea') kind = 'long';
+    else if (r.tag === 'select') {
+      kind = 'select';
+      options = cap(r.options);
+    } else if (r.role === 'combobox') {
+      kind = hint?.length ? 'select' : 'search';
+      if (hint?.length) options = cap(hint);
+    } else kind = 'text';
+    const key = r.name && singleNames.get(r.name) === 1 ? `name:${r.name}` : r.id ? `id:${r.id}` : `label:${normalizeQuestion(label)}`;
+    const eeo = ['select', 'search', 'radio'].includes(kind) && Boolean(names[r.name] ?? names[r.id] ?? eeoCategoryOf(label));
+    const field: FormField = { key, label, kind, value, required: members.some((m) => m.required), ...(options ? { options } : {}), ...(eeo ? { eeo } : {}) };
+    return { field, marks: members.map((m) => m.mark), sure: members.every((m) => m.sure) };
   });
+}
+
+/** Every visible field of the form, for the answer panel (see readAll). */
+export async function readFields(page: Page, hints: Record<string, string[]> = {}): Promise<FormField[]> {
+  return (await readAll(page, hints)).map((e) => e.field);
 }
 
 /** Thrown before a write when the page is no longer where fillPage started: nothing more is typed or uploaded. */
@@ -444,6 +598,27 @@ const homes = new WeakMap<Page, string>();
 function stayHome(page: Page) {
   const home = homes.get(page);
   if (home !== undefined && new URL(page.url()).origin !== home) throw new LeftFormError();
+}
+
+/** Ticks the radio of `control`'s group whose label `optionChoice` picks, by clicking its own label. */
+async function pickRadio(page: Page, control: Control, label: string): Promise<boolean> {
+  if (!control.name) return false;
+  const radios = page.locator(`input[type=radio][name="${control.name.replace(/["\\]/g, '\\$&')}"]`);
+  const labels = await radios.evaluateAll((els) =>
+    els.map((e) => ((e as HTMLInputElement).labels?.[0]?.textContent ?? e.getAttribute('aria-label') ?? (e as HTMLInputElement).value).replace(/\s+/g, ' ').trim())
+  );
+  const index = optionChoice(labels, label);
+  if (index < 0) return false;
+  return clickRadio(page, radios.nth(index));
+}
+
+/** Clicks a radio by its label (Ashby styles the input itself away, so clicking it directly can miss); true once ticked. */
+async function clickRadio(page: Page, radio: Locator): Promise<boolean> {
+  const id = await radio.getAttribute('id', { timeout: STEP_MS });
+  const label = id ? page.locator(`label[for="${id.replace(/["\\]/g, '\\$&')}"]`) : null;
+  const target = label && (await label.count()) > 0 ? label.first() : radio;
+  await target.click({ timeout: ACTION_MS });
+  return radio.isChecked({ timeout: STEP_MS });
 }
 
 async function setValue(
@@ -458,8 +633,7 @@ async function setValue(
     if (control.tag === 'select') {
       // Try the visible label first (ignoring case), then the API value; saved answers match labels only.
       const labels = await el.evaluate((s) => Array.from((s as HTMLSelectElement).options).map((o) => o.label), undefined, { timeout: STEP_MS });
-      const norm = (t: string) => t.trim().replace(/\s+/g, ' ').toLowerCase();
-      const shown = labels.find((l) => norm(l) === norm(label)) ?? label;
+      const shown = labels[optionChoice(labels, label)] ?? label;
       const picked = await el
         .selectOption({ label: shown }, { timeout: STEP_MS })
         .catch(() => (field.labelOnly ? [] : el.selectOption(String(field.value), { timeout: STEP_MS })));
@@ -471,8 +645,8 @@ async function setValue(
       await el.setChecked(boolish(field.value) ? field.value === true || field.value === 'true' : true, { timeout: ACTION_MS });
       return true;
     }
-    if (control.type === 'radio') return false; // radio groups: left for the user in the spike
-    if (control.role === 'combobox') return await pickOption(page, el, label);
+    if (control.type === 'radio') return await pickRadio(page, control, label);
+    if (control.role === 'combobox') return await pickBy(page, control, (labels) => optionChoice(labels, label), label, true);
     await el.fill(label, { timeout: ACTION_MS });
     return true;
   } catch {
@@ -489,8 +663,15 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
   const shown = async () => (await listControls(page)).filter((c) => c.visible && c.type !== 'hidden' && c.type !== 'submit');
   let controls = await shown();
   const used = new Set<number>();
-  const result: FillResult = { planned: 0, filled: 0, unfilled: [], drafted: [], remembered: [], required: [], cvAttached: false, labels: [] };
-  const typed: { control: Control; value: string; label: string }[] = [];
+  const result: FillResult = { planned: 0, filled: 0, unfilled: [], drafted: [], remembered: [], required: [], fields: [], cvAttached: false, labels: [] };
+  const typed: { control: Control; value: string }[] = [];
+  // Every field reported filled, by control, so the read-back at the end can take back any the form did not keep.
+  const claims: { index: number; label: string; drafted?: boolean }[] = [];
+  const claim = (index: number, label: string, drafted = false) => {
+    result.filled += 1;
+    (drafted ? result.drafted : result.labels).push(label);
+    claims.push({ index, label, drafted });
+  };
 
   // CV first: Lever and Greenhouse read an uploaded CV and reset fields from it, which cleared a name typed before
   // the upload (live trial, Lever in Browserbase). Let that finish before typing.
@@ -527,8 +708,8 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
     );
     if (control && (await setValue(page, control, field))) {
       used.add(control.index);
-      result.filled += 1;
-      result.labels.push(field.label);
+      if (control.type === 'radio') for (const c of controls) if (c.type === 'radio' && c.name === control.name) used.add(c.index);
+      claim(control.index, field.label);
     } else {
       result.unfilled.push(field.label);
     }
@@ -542,26 +723,26 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
     const control = controls.find((c) => !used.has(c.index) && (c.name === q.name || c.id === q.name) && freeText(c));
     if (control && (await setValue(page, control, { value: q.draft }))) {
       used.add(control.index);
-      result.filled += 1;
-      result.drafted.push(q.label);
+      claim(control.index, q.label, true);
     } else {
       result.unfilled.push(q.label);
     }
   }
 
-  // Saved answers (answer memory) go only into their own question's field: text, or a dropdown when the answer is
-  // one of its options. Never a checkbox, radio or file. The user reviews them before clicking Submit.
+  // Saved answers (answer memory) go only into their own question's field: text, or a dropdown or radio group when
+  // the answer is one of its options. Never a checkbox or file. The user reviews them before clicking Submit.
   for (const q of plan?.for_user ?? []) {
     if (!q.memory_answer) continue;
     result.planned += 1;
     const control = controls.find(
-      (c) => !used.has(c.index) && (c.name === q.name || c.id === q.name) && (freeText(c) || c.tag === 'select' || c.role === 'combobox')
+      (c) =>
+        !used.has(c.index) && (c.name === q.name || c.id === q.name) && (freeText(c) || c.tag === 'select' || c.role === 'combobox' || c.type === 'radio')
     );
     if (control && (await setValue(page, control, { value: q.memory_answer, option_label: q.memory_answer, labelOnly: true }))) {
       used.add(control.index);
-      result.filled += 1;
+      if (control.type === 'radio') for (const c of controls) if (c.type === 'radio' && c.name === control.name) used.add(c.index);
+      claim(control.index, q.label);
       result.remembered.push({ label: q.label, similar: q.memory_match === 'similar' });
-      result.labels.push(q.label);
     } else {
       result.unfilled.push(q.label);
     }
@@ -576,8 +757,7 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
     // By category: a Lever label wraps its select, so the control's own label text lists every option.
     const label = EEO_LABELS[category] ?? category;
     if (await pickBy(page, control, (labels) => eeoChoice(category, labels, profile.eeo))) {
-      result.filled += 1;
-      result.labels.push(label);
+      claim(control.index, label);
     } else {
       result.unfilled.push(label);
     }
@@ -597,13 +777,10 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
     result.planned += 1;
     const label = EEO_LABELS[category] ?? category;
     const pick = radios[eeoChoice(category, radios.map((r) => r.prompts[0]), profile.eeo)];
-    // By its label: Ashby styles the input itself away, so clicking it directly can miss.
-    const target = pick && (pick.id ? page.locator(`label[for="${pick.id.replace(/["\\]/g, '\\$&')}"]`) : byTag(page, pick.index));
     stayHome(page);
-    const ok = target ? await target.click({ timeout: ACTION_MS }).then(() => byTag(page, pick.index).isChecked({ timeout: STEP_MS }), () => false) : false;
+    const ok = pick ? await clickRadio(page, byTag(page, pick.index)).catch(() => false) : false;
     if (ok) {
-      result.filled += 1;
-      result.labels.push(label);
+      claim(pick.index, label);
     } else {
       result.unfilled.push(label);
     }
@@ -629,9 +806,8 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
     // Greenhouse's typeaheads repeat their label in a placeholder ("Degree Degree"): report it once.
     const label = EDUCATION_LABELS[key] ?? (control.prompts.find(Boolean) || key).replace(/^(.+) \1$/, '$1');
     if (ok) {
-      result.filled += 1;
-      result.labels.push(label);
-      if (!dropdown) typed.push({ control, value, label: key });
+      claim(control.index, label);
+      if (!dropdown) typed.push({ control, value });
     } else {
       result.unfilled.push(label);
     }
@@ -642,22 +818,147 @@ export async function fillPage(page: Page, plan: FillPlan | null, profile: FillP
   for (const t of typed) {
     const el = byTag(page, t.control.index);
     if ((await el.inputValue({ timeout: STEP_MS }).catch(() => t.value)) !== '') continue;
-    if (!(await setValue(page, t.control, { value: t.value }))) {
-      result.filled -= 1;
-      result.unfilled.push(t.label);
-      result.labels = result.labels.filter((l) => l !== (t.control.prompts.find(Boolean) || t.label));
-    }
+    await setValue(page, t.control, { value: t.value });
   }
-  result.required = await requiredEmpty(page).catch(() => []);
+
+  // Read back: a field reported filled that the form did not keep (a dropdown that reset, a value cleared) is the
+  // user's to answer after all.
+  const read = await readAll(page, planHints(plan)).catch(() => []);
+  for (const c of claims) {
+    const entry = read.find((e) => e.marks.includes(String(c.index)));
+    if (!entry || !isEmpty(entry.field.value)) continue;
+    if (!entry.sure) {
+      entry.field.value = '(chosen)'; // a combobox with no sign of its choice: trust the click that chose it
+      continue;
+    }
+    result.filled -= 1;
+    result.unfilled.push(c.label);
+    const list = c.drafted ? result.drafted : result.labels;
+    list.splice(list.indexOf(c.label), 1);
+  }
+  result.fields = read.map((e) => e.field);
+  result.required = result.fields.filter(needsAnswer).map((f) => f.label);
   return result;
 }
 
+/** Option labels the fill plan knows for its questions, by field name (Greenhouse comboboxes show theirs only when opened). */
+export function planHints(plan: FillPlan | null): Record<string, string[]> {
+  return Object.fromEntries((plan?.for_user ?? []).flatMap((q) => (q.options?.length ? [[q.name, q.options]] : [])));
+}
+
 /**
- * Types `text` into the free-text field of the question named `name` (a redraft, #142), then returns the labels of
- * required fields still empty, or null when the field is not on the page.
+ * Types `text` into the free-text field of the question named `name` (a redraft, #142), then returns the form's fields
+ * as read back (empty if reading failed), or null when the field is not on the page.
  */
-export async function typeAnswer(page: Page, name: string, text: string): Promise<string[] | null> {
+export async function typeAnswer(page: Page, name: string, text: string, hints: Record<string, string[]> = {}): Promise<FormField[] | null> {
   const control = (await listControls(page)).find((c) => (c.name === name || c.id === name) && freeText(c));
   if (!control || !(await setValue(page, control, { value: text }))) return null;
-  return requiredEmpty(page).catch(() => []);
+  return readFields(page, hints).catch(() => []);
+}
+
+/** The one field `key` names now, with freshly tagged controls; null when it is gone or two fields share the key. */
+async function findField(page: Page, key: string, hints: Record<string, string[]>) {
+  const controls = await listControls(page);
+  const matches = (await readAll(page, hints)).filter((e) => e.field.key === key);
+  if (matches.length !== 1) return null;
+  const members = matches[0].marks.map((m) => controls.find((c) => String(c.index) === m));
+  return members.every(Boolean) ? { ...matches[0], members: members as Control[] } : null;
+}
+
+/**
+ * Writes the user's answer from the answer panel into the field `key` names, then returns the field as read back, or
+ * null when the field is gone, the key is ambiguous, or the value is not one this field takes (a dropdown or radio
+ * value must be one of its options; files never). The only clicks are on the field itself, its own options
+ * (`role=option`, checked by clickOption) and a radio's or checkbox's own label. The caller checked the page is on the
+ * form host; a page that navigates away mid-write throws LeftFormError before the next write.
+ */
+export async function writeField(
+  page: Page,
+  key: string,
+  value: string | string[],
+  hints: Record<string, string[]> = {},
+  /** For a search field: what the user searched for, typed again to bring the chosen option back (Greenhouse's
+   * location lookup returns nothing for an option's full text); empty: the list as it opens. */
+  query?: string
+): Promise<FormField | null> {
+  homes.set(page, new URL(page.url()).origin);
+  const found = await findField(page, key, hints);
+  if (!found) return null;
+  const { field, members } = found;
+  const [first] = members;
+  const one = typeof value === 'string' ? value : null;
+  const offered = (v: string) => (field.options ?? []).includes(v);
+  let ok: boolean;
+  switch (field.kind) {
+    case 'text':
+    case 'long':
+      if (one === null) return null;
+      ok = await setValue(page, first, { value: one });
+      break;
+    case 'select':
+      if (one === null || !offered(one)) return null;
+      ok = await setValue(page, first, { value: one, option_label: one, labelOnly: true });
+      break;
+    case 'search':
+      if (!one?.trim()) return null;
+      stayHome(page);
+      ok = await pickBy(page, first, (labels) => optionChoice(labels, one), query === undefined ? one : query.trim() || undefined);
+      break;
+    case 'radio': {
+      if (one === null || !offered(one)) return null;
+      stayHome(page);
+      ok = await clickRadio(page, byTag(page, members[field.options!.indexOf(one)].index)).catch(() => false);
+      break;
+    }
+    case 'checkbox':
+      if (one !== 'yes' && one !== '') return null;
+      stayHome(page);
+      ok = await byTag(page, first.index).setChecked(one === 'yes', { timeout: ACTION_MS }).then(() => true, () => false);
+      break;
+    case 'checks': {
+      if (!Array.isArray(value) || !value.length || !value.every(offered)) return null;
+      ok = true;
+      for (const [i, option] of field.options!.entries()) {
+        // Only the boxes that change: each is a round trip to the remote browser (33 languages took 36 s on Lever).
+        if ((field.value as string[]).includes(option) === value.includes(option)) continue;
+        stayHome(page);
+        ok = (await byTag(page, members[i].index).setChecked(value.includes(option), { timeout: ACTION_MS }).then(() => true, () => false)) && ok;
+      }
+      break;
+    }
+    default:
+      return null; // files: only the CV, at the start
+  }
+  const after = (await readAll(page, hints).catch(() => [])).find((e) => e.field.key === key);
+  if (!after) return { ...field, value: Array.isArray(field.value) ? [] : '' };
+  // A combobox with no sign of its choice reads empty; trust the click that chose it.
+  if (ok && !after.sure && isEmpty(after.field.value) && one) after.field.value = one;
+  return after.field;
+}
+
+/**
+ * Types `text` into the search field `key` names (nothing for empty text: the list as it opens) and returns the options
+ * the form then shows (capped), closing the list and clearing the field again; null when the field is gone or is not a
+ * search field.
+ */
+export async function searchField(page: Page, key: string, text: string, hints: Record<string, string[]> = {}): Promise<string[] | null> {
+  homes.set(page, new URL(page.url()).origin);
+  const found = await findField(page, key, hints);
+  if (!found || found.field.kind !== 'search') return null;
+  const el = byTag(page, found.members[0].index);
+  stayHome(page);
+  try {
+    await el.click({ timeout: ACTION_MS });
+    const { options } = await optionList(page, el);
+    if (text) await el.pressSequentially(text, { timeout: ACTION_MS });
+    await options.first().waitFor({ state: 'visible', timeout: STEP_MS }).catch(() => {});
+    const labels = (await options.allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    return labels.slice(0, OPTIONS_MAX).map((t) => t.slice(0, OPTION_MAX));
+  } catch {
+    return [];
+  } finally {
+    // Clear first: clearing reopens a typeahead's menu, which Escape then closes (#142).
+    await el.fill('', { timeout: STEP_MS }).catch(() => {});
+    await el.press('Escape', { timeout: STEP_MS }).catch(() => {});
+  }
 }

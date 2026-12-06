@@ -17,8 +17,8 @@
       .join('')
   );
   const onInbox = $derived(page.url.pathname.startsWith('/inbox'));
-  // On phone an open role is its own page, without the tab bar.
-  const open = $derived(page.url.pathname === '/inbox' && page.url.searchParams.has('role'));
+  // On phone an open role is its own page, without the tab bar; so is Fill it for me, which needs the whole screen.
+  const open = $derived((page.url.pathname === '/inbox' && page.url.searchParams.has('role')) || page.url.pathname === '/inbox/fill');
 
   // Close the account menu on navigation and on Escape.
   $effect(() => {

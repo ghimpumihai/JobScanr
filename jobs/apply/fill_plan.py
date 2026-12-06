@@ -81,7 +81,11 @@ def build_plan(questions: list[ScreeningQuestion], user: User, posting_url: str 
                 field["option_label"] = option.label  # forms show labels; the API value may be an id
             fields.append(field)
         elif q.required:
-            for_user.append({"name": name, "label": label, "reason": "no_confident_answer"})
+            entry: dict[str, Any] = {"name": name, "label": label, "reason": "no_confident_answer"}
+            # Greenhouse's dropdowns render their options only once opened; the answer panel offers these instead.
+            if q.options:
+                entry["options"] = [o.label for o in q.options]
+            for_user.append(entry)
     return {
         "version": PLAN_VERSION,
         "platform": "greenhouse",

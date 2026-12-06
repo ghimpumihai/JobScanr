@@ -499,8 +499,7 @@
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"></path><path d="M20 4l-9 9"></path><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"></path></svg>
               </a>
               {#if canFill}
-                <!-- Not on phones: the live view takes no phone keyboard, so the form could not be finished there. -->
-                <button class="btn desktop-only" type="button" onclick={openConsent}>Or let JobScanr fill the form (trial)</button>
+                <button class="btn" type="button" onclick={openConsent}>Or let JobScanr fill the form (trial)</button>
               {/if}
             </div>
           </section>

@@ -232,7 +232,10 @@ a:hover { color: #ffffff; }
 .browser iframe { display: block; width: 100%; height: calc(100vh - 220px); min-height: 520px; border: 0; background: #ffffff; }
 .chrome { height: 38px; background: #e3e5e9; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 14px; font-size: 13px; color: #3a3f48; }
 .skel-light { display: block; border-radius: 6px; background: linear-gradient(90deg, #e3e5e9 25%, #eef0f3 50%, #e3e5e9 75%); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
-.helper { flex: 1 1 300px; max-width: 340px; display: flex; flex-direction: column; gap: 12px; position: sticky; top: 0; }
+.liveside { flex: 999 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.liveside > .browser { flex: none; } /* in this column, .browser's 520px basis would be its height and cut the live view */
+.demo-live { height: calc(100vh - 220px); min-height: 520px; display: grid; place-items: center; padding: 24px; box-sizing: border-box; background: #ffffff; text-align: center; }
+.helper { flex: 1 1 320px; max-width: 400px; display: flex; flex-direction: column; gap: 12px; position: sticky; top: 0; }
 /* A long panel (Needs you + drafts) scrolls on its own, so the live form stays in view beside it. */
 .helper { max-height: calc(100vh - 150px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #2a2e37 transparent; }
 .hcard { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 14px; border: 1px solid #2a2e37; background: #15171c; }
@@ -360,7 +363,15 @@ a:hover { color: #ffffff; }
   .fillpane { padding: 20px 16px 32px; }
   .livebar { flex-wrap: wrap; }
   .status-pill { order: 3; }
-  .browser iframe { height: 70vh; min-height: 420px; }
+  .browser iframe, .demo-live { height: 70vh; min-height: 420px; }
+  /* Fill it for me on a phone: answer in the panel, then the live view fills the screen for review and Submit. */
+  .phone-review .browser iframe, .phone-review .demo-live { height: calc(100dvh - 199px); min-height: 436px; } /* 199: the bars above it, measured */
+  .reviewbar { display: flex; align-items: center; gap: 12px; }
+  .fillpane:has(.phone-review) .livebar { display: none; } /* room for the live view; Back to answers is there */
+  /* A drag down in the live view would pull-to-refresh, and the reload ends the session. */
+  html:has(.fillpane), html:has(.fillpane) body { overscroll-behavior-y: none; }
+  .nextbar { position: sticky; bottom: 0; padding: 16px 0 calc(12px + env(safe-area-inset-bottom)); background: linear-gradient(rgba(12, 13, 16, 0), #0c0d10 35%); }
+  .nextbar .btn { width: 100%; }
   .smain { padding: 26px 20px 32px; gap: 16px; }
   .panel h2 { font-size: 22px; }
   .two { grid-template-columns: minmax(0, 1fr); }
