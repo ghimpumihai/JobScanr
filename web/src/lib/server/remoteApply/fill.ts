@@ -1,6 +1,6 @@
-// Fills an employer's application form from a fill plan and the user's profile (#129, spike).
-// Never submits: the only clicks are on dropdown options (role=option), and each is checked not to be a submit
-// control. Works on the page's main frame only, so captcha widgets (always in iframes) are never touched.
+// Fills an employer's form from a fill plan and the user's profile (#129). Never submits; main frame only.
+// Clicks only the field being filled, its own options (role=option, the only clicks clickOption checks) and a radio's
+// own label.
 import type { Locator, Page } from 'playwright-core';
 import { DEGREES, PREFER_NOT, type EeoAnswers } from '$lib/eeo';
 import { jurisdiction, rememberable, reviewOnly } from '$lib/remember';
@@ -1010,7 +1010,7 @@ async function findField(page: Page, key: string, hints: Record<string, string[]
  * Writes the user's answer from the answer panel into the field `key` names, then returns the field as read back, or
  * null when the field is gone, the key is ambiguous, or the value is not one this field takes (a dropdown or radio
  * value must be one of its options; files never). The only clicks are on the field itself, its own options
- * (`role=option`, checked by clickOption) and a radio's or checkbox's own label. The caller checked the page is on the
+ * (`role=option`, checked by clickOption) and a radio's own label. The caller checked the page is on the
  * form host; a page that navigates away mid-write throws LeftFormError before the next write.
  */
 export async function writeField(
