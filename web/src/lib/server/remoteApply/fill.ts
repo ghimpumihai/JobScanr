@@ -962,32 +962,3 @@ export async function searchField(page: Page, key: string, text: string, hints: 
     await el.press('Escape', { timeout: STEP_MS }).catch(() => {});
   }
 }
-
-export type ScrollTo = 'up' | 'down' | 'submit';
-
-/**
- * Scrolls the form for a phone, whose live view takes no touch scrolling: half a screen up or down (the phone shows only
- * the top of the window), or Submit near the top, only brought into view, never clicked (constitution 1.5).
- * False: no Submit found.
- */
-export async function scrollForm(page: Page, to: ScrollTo): Promise<boolean> {
-  if (to !== 'submit') {
-    // shortcut: scrolls the page itself; a form inside its own scrolling box would not move. Scroll the box under the
-    // viewport's centre if a platform needs it.
-    await page.evaluate((dir) => (document.scrollingElement ?? document.documentElement).scrollBy(0, dir * innerHeight * 0.5), to === 'up' ? -1 : 1);
-    return true;
-  }
-  const submit = page.getByRole('button', { name: /submit/i }).first(); // getByRole skips hidden buttons
-  if (!(await submit.count())) return false;
-  // With the question above it in view, for a last check.
-  await submit.evaluate(
-    (el) => {
-      // scrollTo stops at the page's end, so a Submit at the very bottom stays in the window.
-      const page = document.scrollingElement ?? document.documentElement;
-      page.scrollTo(0, el.getBoundingClientRect().top + page.scrollTop - 120);
-    },
-    undefined,
-    { timeout: ACTION_MS }
-  );
-  return true;
-}

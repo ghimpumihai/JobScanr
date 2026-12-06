@@ -365,12 +365,9 @@ a:hover { color: #ffffff; }
   .status-pill { order: 3; }
   .browser iframe, .demo-live { height: 70vh; min-height: 420px; }
   /* Fill it for me on a phone: answer in the panel, then the live view fills the screen for review and Submit. */
-  .phone-review .browser iframe, .phone-review .demo-live { height: calc(100dvh - 255px); min-height: 436px; } /* 255: the bars above it, measured */
+  .phone-review .browser iframe, .phone-review .demo-live { height: calc(100dvh - 199px); min-height: 436px; } /* 199: the bars above it, measured */
   .reviewbar { display: flex; align-items: center; gap: 12px; }
   .fillpane:has(.phone-review) .livebar { display: none; } /* room for the live view; Back to answers is there */
-  .formnav { display: flex; gap: 8px; }
-  .formnav .btn { flex: 1; min-height: 44px; }
-  .phone-review .liveside > .hnote:empty { display: none; }
   /* A drag down in the live view would pull-to-refresh, and the reload ends the session. */
   html:has(.fillpane), html:has(.fillpane) body { overscroll-behavior-y: none; }
   .nextbar { position: sticky; bottom: 0; padding: 16px 0 calc(12px + env(safe-area-inset-bottom)); background: linear-gradient(rgba(12, 13, 16, 0), #0c0d10 35%); }

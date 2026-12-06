@@ -7,7 +7,7 @@ import { chromium, type Browser, type Page } from 'playwright-core';
 import { MAX_CV_SIZE } from '$lib/cvFile';
 import { safeHttpUrl } from '$lib/safeUrl';
 import { captchaVisible, isConfirmation } from './detect';
-import { fillPage, LeftFormError, normalizeQuestion, planHints, scrollForm, searchField, writeField, type FillPlan, type FillProfile, type FormField, type ScrollTo } from './fill';
+import { fillPage, LeftFormError, normalizeQuestion, planHints, searchField, writeField, type FillPlan, type FillProfile, type FormField } from './fill';
 import { getProvider, isSignedSession, SESSION_SECONDS, signSession, type Connection, type RemoteProvider, type ViewSize } from './provider';
 
 export const DAILY_CAP = 5;
@@ -37,7 +37,6 @@ export const deps = {
   fill: fillPage,
   write: writeField,
   search: searchField,
-  scroll: scrollForm,
   captchaVisible,
   now: () => new Date()
 };
@@ -447,13 +446,6 @@ export async function answerField(
     if (!field) throw new RemoteError(409, 'JobScanr could not put that answer in. Answer it in the form.');
     return { field };
   });
-}
-
-/** Scrolls the remote form for the phone's Review step (its live view takes no touch scrolling). */
-export async function scrollSession(sb: SupabaseClient, authUserId: string, sessionId: number, to: ScrollTo): Promise<{ found: boolean }> {
-  if (!isEnabled()) throw new RemoteError(503, 'Fill it for me is switched off.');
-  if (!['up', 'down', 'submit'].includes(to)) throw new RemoteError(400, 'This change is not possible.');
-  return onFormPage(sb, authUserId, sessionId, 'The form is no longer open in the live view.', async (page) => ({ found: await deps.scroll(page, to) }));
 }
 
 /**

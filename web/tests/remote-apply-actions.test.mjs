@@ -165,7 +165,6 @@ function fakeWorld({ gotoStatus = 200, pageUrl = 'https://job-boards.greenhouse.
   // The answer panel's writes: refused unless a test sets its own.
   deps.write = async () => null;
   deps.search = async () => null;
-  deps.scroll = async () => true;
   deps.now = () => new Date(NOW);
   return w;
 }
@@ -953,23 +952,4 @@ test('remoteAnswer: a form that navigates away mid-write is reported, and the br
   };
   await assert.rejects(session.answerField(fakeSb({ row: answerRow(630) }), 'uid-1', 630, 'name:a', '1', 'set'), (e) => e.status === 409 && /nothing was typed/.test(e.message));
   assert.equal(world.closed, 1);
-});
-
-test('remoteScroll: scrolls the user\'s open session on the form host; refuses another direction, off the form, demo', async () => {
-  const moves = [];
-  deps.scroll = async (_page, to) => (moves.push(to), to !== 'submit' || moves.length < 3);
-  const sb = fakeSb({ row: answerRow(640) });
-  const locals = { user: { id: 'uid-1' }, supabase: sb };
-  assert.deepEqual(await actions.remoteScroll({ request: answerForm({ id: '640', to: 'submit' }), locals }), { remote: { found: true } });
-  assert.deepEqual(await actions.remoteScroll({ request: answerForm({ id: '640', to: 'down' }), locals }), { remote: { found: true } });
-  assert.deepEqual(await actions.remoteScroll({ request: answerForm({ id: '640', to: 'submit' }), locals }), { remote: { found: false } });
-  assert.deepEqual(moves, ['submit', 'down', 'submit']);
-  assert.equal((await actions.remoteScroll({ request: answerForm({ id: '640', to: 'click' }), locals })).status, 400);
-  assert.ok(!sb.log.some((q) => q.op !== 'select'));
-  world = fakeWorld({ pageUrl: 'https://evil.example/' });
-  deps.scroll = async (_page, to) => (moves.push(to), true);
-  await assert.rejects(session.scrollSession(fakeSb({ row: answerRow(641) }), 'uid-1', 641, 'down'), (e) => e.status === 409);
-  assert.equal(moves.length, 3);
-  const demo = await actions.remoteScroll({ request: answerForm({ id: '5', to: 'up' }), locals: { user: null, supabase: null } });
-  assert.match(demo.data.error, /demo/);
 });

@@ -155,10 +155,10 @@ page (constitution §1.5, unchanged).
   banner); the user taps Submit in the form. Typing in the live view is not expected on a phone: the
   page says to change answers from step 1.
 - Amended 2026-12-05, after the Android emulator check: the live view takes taps but no touch scrolling and opens no
-  phone keyboard. Step 2 has Up, Down (half a window) and Go to Submit buttons; the server scrolls the form on the
-  session's page with the same checks as a write (owner, open, signed, form host, one at a time). Submit is only
-  brought into view, never clicked. The fill page turns off pull-to-refresh, which would reload it and end the
-  session.
+  phone keyboard. The fill page turns off pull-to-refresh, which would reload it and end the session.
+- Up, Down and Go to Submit buttons (server-side scrolling) were added on 2026-12-05 and removed on 2026-12-06 at
+  the owner's request. Without them a phone cannot scroll the remote form, so on a form longer than the window
+  Submit is out of reach on a phone.
 - Wider screens show both at once, panel beside the live view, so there is no step switch.
 - If the live view cannot be used (provider refuses touch, captcha needs typing), the page offers the employer's
   Apply link, as today's error state does.
@@ -223,6 +223,6 @@ page (constitution §1.5, unchanged).
 
 Answers (2026-12-05, Browserbase on the Android emulator; Cloudflare not checked):
 1. A tap focuses the remote field and key events arrive, but no phone keyboard opens and touch drags do not scroll
-   the form. Resolved without ending the phone flow: answers in step 1, scroll buttons in step 2 (FR-7 amendment).
+   the form. Answers are given in step 1; scroll buttons in step 2 were tried, then removed (FR-7).
    A checkbox captcha tap was not tried.
 2. Window clamp changed to 320–1600 × 400–1200 (FR-5); the other numbers stand.

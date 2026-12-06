@@ -229,3 +229,9 @@ Results are in `web/.spike-results/panel-*` (git-ignored).
 - **Sessions ran in Browserbase's default region, Oregon.** Every scroll, frame and write crossed from Romania to the US.
   Fix: `region: 'eu-central-1'` (Frankfurt) in `sessions.create`.
   Not verified live: whether the plan accepts the region, and how much the lag drops.
+
+**Scroll buttons removed (2026-12-06, owner's request):**
+- Removed: Up, Down and Go to Submit; `remoteScroll`, `scrollSession`, `fill.scrollForm`, `deps.scroll`, and their tests.
+- The phone review bars are now 199 px, measured (was 255). The iframe is `calc(100dvh - 199px)` and the remote window
+  height is `innerHeight - 199 - 36`.
+- Known limit: a phone cannot scroll the remote form, because the live view takes no touch scrolling.

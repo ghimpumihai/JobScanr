@@ -7,7 +7,7 @@ import { chromium } from 'playwright-core';
 import { createServer } from 'vite';
 
 const vite = await createServer({ server: { middlewareMode: true, ws: false }, logLevel: 'error' });
-const { fillPage, eeoChoice, educationChoice, typeAnswer, optionChoice, readFields, writeField, searchField, scrollForm, LeftFormError } = await vite.ssrLoadModule('/src/lib/server/remoteApply/fill.ts');
+const { fillPage, eeoChoice, educationChoice, typeAnswer, optionChoice, readFields, writeField, searchField, LeftFormError } = await vite.ssrLoadModule('/src/lib/server/remoteApply/fill.ts');
 const { captchaVisible, isConfirmation } = await vite.ssrLoadModule('/src/lib/server/remoteApply/detect.ts');
 
 let browser;
@@ -821,32 +821,4 @@ test('writeField: a checkbox list touches only the boxes that change; a search p
   assert.deepEqual(await searchField(page, 'id:loc', ''), []);
   assert.equal(await page.evaluate(() => window.__submitted), false);
   await page.close();
-});
-
-test('scrollForm: a screen down and up, and Submit brought into view but never clicked (phone review)', async () => {
-  const page = await open(`<form onsubmit="event.preventDefault(); window.__submitted = true">
-    <div style="height: 3000px">Questions</div>
-    <button type="submit" onclick="window.__clicked = true">Submit application</button>
-  </form><script>window.__submitted = false; window.__clicked = false;</script>`);
-  await page.setViewportSize({ width: 390, height: 700 });
-  const y = () => page.evaluate(() => scrollY);
-  assert.equal(await scrollForm(page, 'down'), true);
-  assert.equal(await y(), 350);
-  await scrollForm(page, 'up');
-  assert.equal(await y(), 0);
-  assert.equal(await scrollForm(page, 'submit'), true);
-  const box = await page.getByRole('button', { name: 'Submit application' }).boundingBox();
-  // The last thing on the page: as far as the page goes, inside the window (which is all the phone shows).
-  assert.ok(box.y >= 0 && box.y + box.height <= 700, `Submit in the window (${box.y})`);
-  assert.deepEqual(await page.evaluate(() => [window.__clicked, window.__submitted]), [false, false]);
-  await page.close();
-  const roomy = await open('<div style="height: 3000px"></div><button>Submit</button><div style="height: 2000px"></div>');
-  await roomy.setViewportSize({ width: 390, height: 700 });
-  await scrollForm(roomy, 'submit');
-  const y2 = (await roomy.getByRole('button', { name: 'Submit' }).boundingBox()).y;
-  assert.ok(y2 >= 100 && y2 <= 140, `Submit near the top, under the question above it (${y2})`);
-  await roomy.close();
-  const none = await open('<form><input name="a"></form>');
-  assert.equal(await scrollForm(none, 'submit'), false);
-  await none.close();
 });

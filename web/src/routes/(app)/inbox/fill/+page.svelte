@@ -55,9 +55,9 @@
   // The remote browser's window is made the size of the view it is shown in, so the live view is not scaled down.
   let browserBox = $state<HTMLDivElement>();
   function viewArea() {
-    // A phone's review step: the live view's iframe (app.css .phone-review, under 255 px of bars), less the provider's
+    // A phone's review step: the live view's iframe (app.css .phone-review, under 199 px of bars), less the provider's
     // own address bar, so the whole window shows at 1:1 and nothing under the fold is out of reach.
-    if (phone) return { vw: innerWidth - 34, vh: innerHeight - 255 - 36 };
+    if (phone) return { vw: innerWidth - 34, vh: innerHeight - 199 - 36 };
     return { vw: browserBox?.clientWidth || innerWidth - 420, vh: Math.max(520, innerHeight - 220) }; // as .browser iframe
   }
 
@@ -147,21 +147,6 @@
     if (ui.step !== 'open') throw new Error('The session has ended.');
     if (data.demo) return ['London, UK', 'London, Ontario, Canada', 'Londonderry, UK'].filter((c) => c.toLowerCase().startsWith(text.toLowerCase()));
     return (await call('remoteAnswer', { id: String(ui.sessionId), key, value: text, mode: 'search' })).options;
-  }
-  // A phone's live view takes no touch scrolling (and no keyboard): the Review step scrolls the form from here.
-  let scrollNote = $state('');
-  async function scroll(to: 'up' | 'down' | 'submit') {
-    if (ui.step !== 'open' || data.demo) return;
-    scrollNote = '';
-    writing++;
-    try {
-      const r = await call('remoteScroll', { id: String(ui.sessionId), to });
-      if (!r.found) scrollNote = 'No Submit button found yet. Scroll down to it.';
-    } catch (e) {
-      scrollNote = (e as Error).message;
-    } finally {
-      writing--;
-    }
   }
   // Phone steps: the pressed button disappears, so focus moves to the new step (else it falls to the page body).
   async function show(view: 'answer' | 'review') {
@@ -337,12 +322,6 @@
               </button>
               <span class="hnote">Check the form, then tap its Submit. Change answers in Back to answers.</span>
             </div>
-            <div class="formnav" role="group" aria-label="Scroll the form">
-              <button class="btn sm" type="button" aria-label="Scroll the form up" onclick={() => scroll('up')}>Up</button>
-              <button class="btn sm" type="button" aria-label="Scroll the form down" onclick={() => scroll('down')}>Down</button>
-              <button class="btn sm" type="button" onclick={() => scroll('submit')}>Go to Submit</button>
-            </div>
-            <p class="hnote" role="status">{scrollNote}</p>
           {/if}
           {#if ui.captcha}
             <div role="status" class="banner">{role.company_name} is asking for a captcha. Solve it in the form below.</div>
