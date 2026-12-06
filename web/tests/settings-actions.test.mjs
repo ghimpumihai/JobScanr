@@ -1,7 +1,7 @@
 // Runs the real /settings actions against an in-memory Supabase fake. The fake copies the rules of
 // protect_user_worker_fields (db/schema.sql), so it does not prove the SQL itself.
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
+import { after, mock, test } from 'node:test';
 import { createServer } from 'vite';
 
 process.env.SUPABASE_URL = 'https://x.supabase.co';
@@ -11,6 +11,7 @@ console.error = () => {}; // the actions log every failure these tests provoke
 const vite = await createServer({ server: { middlewareMode: true, ws: false }, logLevel: 'error' });
 after(() => vite.close());
 const { actions, load } = await vite.ssrLoadModule('/src/routes/(app)/settings/+page.server.ts');
+const { gradYearBounds } = await vite.ssrLoadModule('/src/lib/graduation.ts');
 
 const UID = '11111111-1111-1111-1111-111111111111';
 const OLD_PATH = `${UID}/old.pdf`;
@@ -401,7 +402,9 @@ test('load returns the saved values, or an error instead of mock data', async ()
   assert.equal(profile.resume_uploaded_at_raw, 'T0');
   assert.equal(profile.requires_sponsorship, 'no');
   assert.equal(profile.github, 'https://g.example');
-  assert.deepEqual(await load(world({}, { read: true })), { profile: null, loadError: true });
+  const { gradYear, ...failed } = await load(world({}, { read: true }));
+  assert.deepEqual(failed, { profile: null, loadError: true });
+  assert.ok(gradYear, 'the error path still carries the graduation year limits (#184)');
 });
 
 test('education saves into screening_defaults.education, merging and clearing like the other fields (#142)', async () => {
@@ -422,6 +425,37 @@ test('invalid education writes nothing', async () => {
     refused(await run(w, 'saveEducation', fields), 400);
     assert.deepEqual(w.calls, []);
   }
+});
+
+// A fixed clock either side of the UTC new year, so nothing depends on today's date or the machine's time zone.
+test('graduation year limits: one UTC source for every load path and for saveEducation (#184)', async () => {
+  for (const [now, max] of [['2026-12-31T23:59:59.999Z', 2036], ['2027-01-01T00:00:00.000Z', 2037]]) {
+    mock.timers.enable({ apis: ['Date'], now: new Date(now) });
+    try {
+      const bounds = { min: 1950, max };
+      assert.deepEqual(gradYearBounds(), bounds, now);
+      const demo = world();
+      demo.locals.user.id = 'demo-user-id';
+      for (const [path, w] of [['live', world()], ['load error', world({}, { read: true })], ['demo', demo]]) {
+        assert.deepEqual((await load(w)).gradYear, bounds, `${path} at ${now}`);
+      }
+
+      const w = world(STORED);
+      ok(await run(w, 'saveEducation', { graduationYear: String(max) }));
+      assert.equal(w.row.screening_defaults.education.graduation_year, max, now);
+      ok(await run(w, 'saveEducation', { graduationYear: '1950' }));
+      ok(await run(w, 'saveEducation', { graduationYear: '' })); // still optional: blank clears it
+      assert.ok(!('education' in w.row.screening_defaults), now);
+
+      const over = world(STORED);
+      refused(await run(over, 'saveEducation', { graduationYear: String(max + 1) }), 400, new RegExp(`from 1950 to ${max}\\.$`));
+      assert.deepEqual(over.calls, [], `${now}: nothing written`);
+    } finally {
+      mock.timers.reset();
+    }
+  }
+  // An injected date: already 1 January at UTC+14, still 31 December in UTC.
+  assert.deepEqual(gradYearBounds(new Date('2027-01-01T09:00:00+14:00')), { min: 1950, max: 2036 });
 });
 
 test('equal-opportunity answers: listed values only, prefer_not is not stored, one action clears them all (#142)', async () => {
