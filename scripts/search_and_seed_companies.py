@@ -293,31 +293,25 @@ def load_seed(seed_path: Path) -> list[dict]:
 
 
 def save_seed(seed_path: Path, companies: list[dict]) -> None:
-    # Deduplicate by (ats_platform, ats_identifier)
+    """Write one row per platform and board identifier, not per company name."""
     seen_keys = set()
-    seen_names = set()
     deduped = []
 
-    # Sort companies alphabetically by company_name
     for c in sorted(companies, key=lambda x: x.get("company_name", "").lower()):
-        key = (c.get("ats_platform"), c.get("ats_identifier"))
-        name_key = c.get("company_name", "").strip().lower()
-        if not key[0] or not key[1] or not name_key:
-            continue
-        if key in seen_keys:
-            continue
-        # Avoid exact duplicate company name with same platform
-        if (name_key, key[0]) in seen_names:
+        platform = (c.get("ats_platform") or "").strip()
+        identifier = (c.get("ats_identifier") or "").strip()
+        name = c.get("company_name", "").strip()
+        key = (platform, identifier)
+        if not platform or not identifier or not name or key in seen_keys:
             continue
         seen_keys.add(key)
-        seen_names.add((name_key, key[0]))
 
         deduped.append(
             {
-                "company_name": c["company_name"].strip(),
+                "company_name": name,
                 "career_url": c["career_url"].strip(),
-                "ats_platform": c["ats_platform"].strip(),
-                "ats_identifier": c["ats_identifier"].strip(),
+                "ats_platform": platform,
+                "ats_identifier": identifier,
             }
         )
 
