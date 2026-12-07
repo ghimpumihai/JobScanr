@@ -357,6 +357,65 @@ def test_run_that_skips_workday_never_touches_workday_state():
     assert load.called and set(save.call_args.args[0]) == {1}
 
 
+def _run_after_board_read(read, aborted: bool):
+    """run_pipeline where the board-state read is `read` and the scan fills in state for board 0.
+
+    `aborted` makes 3 of 11 attempted boards fail, which trips the failure-rate abort; otherwise the run completes.
+    Either way a pod challenged us, so there is back-off to save.
+    """
+    from unittest.mock import MagicMock
+
+    save_states, save_backoff = MagicMock(), MagicMock()
+
+    async def scrape(cs, failure_details=None, blocked=None, workday_states=None, countries=None):
+        workday_states[0] = _cached(full_scan_days=0)  # the scan of board 0 recorded what it found
+        challenge_tracker.prime(POD)
+        challenge_tracker.record_block(POD)
+        blocked.append(cs[0])
+        return [], [f"c{i} (workday): 422" for i in range(3 if aborted else 0)]
+
+    with (
+        patch("db.queries.get_all_companies", return_value=[_company(i, f"c{i}") for i in range(12)]),
+        patch("db.queries.get_active_users", return_value=[]),
+        patch("db.queries.get_workday_board_states", read),
+        patch("db.queries.get_workday_pod_backoff", return_value={}),
+        patch("db.queries.save_workday_board_states", save_states),
+        patch("db.queries.save_workday_pod_backoff", save_backoff),
+        patch("db.queries.upsert_jobs", return_value=[]),
+        patch("db.queries.delete_stale_jobs", return_value=0),
+        patch("db.queries.touch_seen_jobs", return_value=0),
+        patch("db.queries.close_unlisted_applications", return_value=0),
+        patch.object(sn, "scrape_all", scrape),
+    ):
+        ret = asyncio.run(sn.run_pipeline(_args(no_email=True)))
+    assert read.called and ret == (1 if aborted else 0)
+    return save_states, save_backoff
+
+
+@pytest.mark.parametrize("aborted", [False, True], ids=["completed", "aborted"])
+def test_unreadable_board_state_is_not_overwritten_but_pod_backoff_is_saved(aborted):
+    """#197: a failed read scans without the cache; saving that scan's partial state would replace the stored rows."""
+    from unittest.mock import MagicMock
+
+    read = MagicMock(side_effect=RuntimeError("could not read workday_board_state"))
+    save_states, save_backoff = _run_after_board_read(read, aborted)
+    save_states.assert_not_called()  # the stored rows are kept as they were
+    save_backoff.assert_called_once()
+    upserts, _ = save_backoff.call_args.args
+    assert POD in upserts  # the challenge this run saw is still recorded
+
+
+@pytest.mark.parametrize("aborted", [False, True], ids=["completed", "aborted"])
+def test_empty_board_state_read_still_saves_scanned_boards(aborted):
+    """A read that worked but found no rows (a fresh schema) is not a failure: the scan's state is saved."""
+    from unittest.mock import MagicMock
+
+    save_states, save_backoff = _run_after_board_read(MagicMock(return_value={}), aborted)
+    save_states.assert_called_once()
+    assert set(save_states.call_args.args[0]) == {0}
+    save_backoff.assert_called_once()
+
+
 def test_boards_are_scanned_in_a_shuffled_order():
     """CI only ever tried the same 5 of wd1's 683 boards: the order was fixed and the pod is dropped after 5."""
     seen: list = []
