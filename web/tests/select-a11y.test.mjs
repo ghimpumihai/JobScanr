@@ -385,11 +385,15 @@ test('no onvaluechange on mount, on a code-driven value change, or when re-choos
 });
 
 // Source wiring only: every Settings dropdown hands its changes to the same markDirty the panel's native oninput uses.
-// This reads the page source; it does not mount the Settings page or exercise its unsaved-changes prompt.
+// This reads the page and its Details fields (#196); it does not mount the Settings page or exercise its prompt.
 test('Settings wires all four dropdowns to the markDirty its panel oninput uses', async () => {
-  const src = await readFile(new URL('../src/routes/(app)/settings/+page.svelte', import.meta.url), 'utf8');
-  assert.match(src, /const markDirty = \(\) => \(dirty = true\);/, 'markDirty sets the unsaved-changes flag');
-  assert.match(src, /<div class="panel" role="tabpanel".*oninput=\{markDirty\}/, 'the panel oninput uses markDirty');
+  const page = await readFile(new URL('../src/routes/(app)/settings/+page.svelte', import.meta.url), 'utf8');
+  const details = await readFile(new URL('../src/routes/(app)/settings/DetailsFields.svelte', import.meta.url), 'utf8');
+  assert.match(page, /const markDirty = \(\) => \(dirty = true\);/, 'markDirty sets the unsaved-changes flag');
+  assert.match(page, /<div class="panel" role="tabpanel".*oninput=\{markDirty\}/, 'the panel oninput uses markDirty');
+  assert.match(page, /<DetailsFields\b[^\n]*\s\{markDirty\}/, 'the Details fields get the same markDirty');
+  assert.match(details, /markDirty: \(\) => void/, 'DetailsFields takes markDirty as a prop');
+  const src = page + details;
   const selects = [...src.matchAll(/<Select\b[^\n]*/g)].map((m) => m[0]);
   assert.equal(selects.length, 4, 'work authorization, sponsorship, degree and the EEO loop');
   for (const name of ['name="workAuth"', 'name="requiresSponsorship"', 'name="degree"', 'name={key}']) {
@@ -434,9 +438,11 @@ test('an over-limit graduation year never submits; the limit and a blank year do
 // helper. The behaviour of both is covered in settings-actions.test.mjs.
 test('Settings year input and saveEducation both use the shared graduation year limits', async () => {
   const page = await readFile(new URL('../src/routes/(app)/settings/+page.svelte', import.meta.url), 'utf8');
+  const details = await readFile(new URL('../src/routes/(app)/settings/DetailsFields.svelte', import.meta.url), 'utf8');
   const server = await readFile(new URL('../src/routes/(app)/settings/+page.server.ts', import.meta.url), 'utf8');
-  assert.match(page, /name="graduationYear" type="number" min=\{data\.gradYear\.min\} max=\{data\.gradYear\.max\}/);
-  assert.doesNotMatch(page, /max="2100"/);
+  assert.match(page, /<DetailsFields\b[^\n]*\sgradYear=\{data\.gradYear\}/, 'the page hands its load limits to the Details fields');
+  assert.match(details, /name="graduationYear" type="number" min=\{gradYear\.min\} max=\{gradYear\.max\}/);
+  assert.doesNotMatch(page + details, /max="2100"/);
   assert.match(server, /gradYear: gradYearBounds\(\)/, 'the load adds the limits to every return');
   assert.match(server, /const \{ min: minYear, max: maxYear \} = gradYearBounds\(\);/, 'saveEducation checks the same limits');
   assert.doesNotMatch(server, /getUTCFullYear\(\)/, 'no second copy of the year arithmetic');

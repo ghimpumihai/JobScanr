@@ -134,6 +134,9 @@ async function saveNested(
 
 const boolLabel = (value: unknown) => (value === true ? 'yes' : value === false ? 'no' : '');
 
+/** A validated Yes/No field for merge: undefined = absent (leave it), '' = "Not set" (clear it), else a boolean (#196). */
+const yesNo = (raw: string | undefined) => (raw ? raw === 'yes' : raw);
+
 /** undefined = field absent (leave stored value alone), null = present but invalid. */
 function parseList(raw: FormDataEntryValue | null): string[] | undefined | null {
   if (!raw) return undefined;
@@ -278,8 +281,8 @@ export const actions: Actions = {
     const screening_defaults = merge(existingUser.screening_defaults, {
       full_name: fullName || undefined,
       // The fill-plan mapper (jobs/apply/base.py) expects real booleans here, never free text.
-      work_authorization: workAuth ? workAuth === 'yes' : undefined,
-      requires_sponsorship: sponsorship ? sponsorship === 'yes' : undefined,
+      work_authorization: yesNo(workAuth),
+      requires_sponsorship: yesNo(sponsorship),
       years_experience: years,
       notice_period_days: noticeDays
     });
