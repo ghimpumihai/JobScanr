@@ -37,7 +37,7 @@ const TRAP = `<script>
   document.addEventListener('click', (e) => { if (e.target.closest('button,[type=submit]')) window.__submitted = true; }, true);
 </script>`;
 
-// #186: tests declared with parallelTest run two at a time, in one suite after the serial tests. Only tests that meet
+// #186: parallelTest runs in one capped suite after the serial tests. Only tests that meet
 // all of these join: every page comes from open() (its own browser context, every request aborted); the page has no
 // timers, delayed routes or navigation and the test asserts no elapsed time; shared constants are only read. Their
 // pages are closed by t.after, so a failed assertion cannot leave a page running beside the next test.
@@ -1527,6 +1527,6 @@ parallelTest('a long unchanged question with nothing sensitive still takes its p
 });
 
 // Last, so every parallelTest above is registered; the serial tests have all finished before this suite starts.
-describe('page-isolated fills (two at a time, #186)', { concurrency: 2 }, () => {
+describe('page-isolated fills (#186)', { concurrency: 3 }, () => {
   for (const [name, fn] of PARALLEL) it(name, (t) => parallelScope.run(t, fn, t));
 });
