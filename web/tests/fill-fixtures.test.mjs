@@ -1527,6 +1527,6 @@ parallelTest('a long unchanged question with nothing sensitive still takes its p
 });
 
 // Last, so every parallelTest above is registered; the serial tests have all finished before this suite starts.
-describe('page-isolated fills (two at a time, #186)', { concurrency: 2 }, () => {
+describe('page-isolated fills (#186)', { concurrency: 3 }, () => {
   for (const [name, fn] of PARALLEL) it(name, (t) => parallelScope.run(t, fn, t));
 });
