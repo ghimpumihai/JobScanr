@@ -1,0 +1,1 @@
+Temporary marker for the hosted web-only CI routing smoke check.
