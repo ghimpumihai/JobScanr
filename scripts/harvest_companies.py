@@ -80,13 +80,37 @@ async def fetch_source_listings(client: httpx.AsyncClient, source_url: str) -> l
     return []
 
 
-async def harvest(limit: int | None = None, concurrency: int = 25) -> list[dict]:
-    existing_companies = []
-    if SEED_FILE.exists():
+class SeedCatalogError(ValueError):
+    """The existing catalog cannot safely be used as input."""
+
+
+def load_existing_catalog(path: Path) -> list[dict]:
+    try:
         try:
-            existing_companies = json.loads(SEED_FILE.read_text(encoding="utf-8"))
-        except Exception as exc:
-            logger.error("Could not read %s: %s", SEED_FILE, exc)
+            contents = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            # A dangling symlink is an unreadable catalog, not a new one.
+            if path.is_symlink():
+                raise
+            return []
+        rows = json.loads(contents)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise SeedCatalogError(str(exc)) from exc
+
+    if not isinstance(rows, list):
+        raise SeedCatalogError("Expected a JSON array of seed rows")
+    for idx, row in enumerate(rows, start=1):
+        if not isinstance(row, dict):
+            raise SeedCatalogError(f"Expected an object at row {idx}")
+        for key in ("company_name", "career_url", "ats_platform", "ats_identifier"):
+            value = row.get(key)
+            if not isinstance(value, str) or not value.strip():
+                raise SeedCatalogError(f"Expected a non-empty string for {key} at row {idx}")
+    return rows
+
+
+async def harvest(limit: int | None = None, concurrency: int = 25) -> list[dict]:
+    existing_companies = load_existing_catalog(SEED_FILE)
 
     seen_keys = {(c["ats_platform"], c["ats_identifier"]) for c in existing_companies}
     logger.info("Loaded %d existing companies from %s", len(existing_companies), SEED_FILE)
@@ -157,15 +181,20 @@ async def harvest(limit: int | None = None, concurrency: int = 25) -> list[dict]
     return combined
 
 
-def main():
+def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     parser = argparse.ArgumentParser(description="Harvest and validate companies for JobScanr seed.")
     parser.add_argument("--limit", type=int, default=None, help="Max new companies to add")
     parser.add_argument("--concurrency", type=int, default=25, help="Concurrent validation requests")
     args = parser.parse_args()
 
-    asyncio.run(harvest(limit=args.limit, concurrency=args.concurrency))
+    try:
+        asyncio.run(harvest(limit=args.limit, concurrency=args.concurrency))
+    except SeedCatalogError as exc:
+        logger.error("Could not load seed catalog %s: %s", SEED_FILE, exc)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
