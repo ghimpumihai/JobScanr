@@ -1,5 +1,6 @@
 // "Suggest answers from my CV" (fill-fact-answers FR-1) against a fake Supabase, provider, page and Groq. No network.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { after, beforeEach, test } from 'node:test';
 import { createServer } from 'vite';
 
@@ -40,8 +41,9 @@ const row = (id, userId = 7) => {
   return { ...r, provider_session_sig: signSession(r.id, r.provider, r.provider_session_id) };
 };
 
-function fakeSb({ user = USER, session, plan = PLAN, cv = Buffer.from('%PDF') } = {}) {
+function fakeSb({ user = USER, session, plan = PLAN, cv = Buffer.from('%PDF'), trace } = {}) {
   const log = [];
+  const mutations = []; // a suggestion only reads: any write attempt is recorded here, and the evals expect none
   const answer = (q) => {
     if (q.table === 'users') return { data: user, error: user ? null : { message: 'x' } };
     if (q.table === 'remote_apply_sessions') return { data: session };
@@ -50,13 +52,21 @@ function fakeSb({ user = USER, session, plan = PLAN, cv = Buffer.from('%PDF') } 
   };
   return {
     log,
+    mutations,
     from(table) {
       const q = { table, filters: [] };
       const done = () => (log.push(q), Promise.resolve(answer(q)));
-      const b = { select: () => b, eq: (k, v) => (q.filters.push([k, v]), b), single: done, maybeSingle: done };
+      const write = (op) => () => (mutations.push(`${table}.${op}`), b);
+      const b = { select: () => b, eq: (k, v) => (q.filters.push([k, v]), b), single: done, maybeSingle: done, insert: write('insert'), update: write('update'), upsert: write('upsert'), delete: write('delete') };
       return b;
     },
-    storage: { from: () => ({ download: async () => (cv ? { data: new Blob([cv]), error: null } : { data: null, error: { message: 'x' } }) }) }
+    storage: {
+      from: (bucket) => ({
+        download: async () => (trace?.push('cv.download'), cv ? { data: new Blob([cv]), error: null } : { data: null, error: { message: 'x' } }),
+        upload: async () => (mutations.push(`${bucket}.upload`), { error: null }),
+        remove: async () => (mutations.push(`${bucket}.remove`), { error: null })
+      })
+    }
   };
 }
 
@@ -209,14 +219,56 @@ test('canSuggest: drafts on, a PDF CV and a key on the server', () => {
   assert.equal(canSuggest(USER), false);
 });
 
-test('remoteSuggest: refuses a bad id and demo mode; returns the suggestions', async () => {
-  const form = (id) => {
-    const body = new FormData();
-    body.set('id', id);
-    return new Request('http://localhost/inbox', { method: 'POST', body });
-  };
-  assert.equal((await actions.remoteSuggest({ request: form('x'), locals: { user: { id: 'uid-1' }, supabase: fakeSb({ session: row(810) }) } })).status, 400);
-  assert.equal((await actions.remoteSuggest({ request: form('810'), locals: { user: null, supabase: null } })).status, 400);
-  const ok = await actions.remoteSuggest({ request: form('810'), locals: { user: { id: 'uid-1' }, supabase: fakeSb({ session: row(810) }) } });
-  assert.equal(ok.remote.suggestions.length, 2);
+const postSuggest = (id, locals) => {
+  const body = new FormData();
+  body.set('id', id);
+  return actions.remoteSuggest({ request: new Request('http://localhost/inbox', { method: 'POST', body }), locals });
+};
+
+// The route's success output is checked exactly by the "success" eval below.
+test('remoteSuggest: refuses a bad id and demo mode', async () => {
+  assert.equal((await postSuggest('x', { user: { id: 'uid-1' }, supabase: fakeSb({ session: row(810) }) })).status, 400);
+  assert.equal((await postSuggest('810', { user: null, supabase: null })).status, 400);
+  assert.deepEqual([w.reads, w.groq.length], [0, 0]);
 });
+
+// Offline regression evals (#218, docs/agent-evals.md): each scenario in fixtures/remote-suggest-evals.json posts to the
+// real remoteSuggest action. Checked per press: the outcome (a success exactly; a refusal by status and a non-empty
+// message), the ordered calls the code made at the browser, form, CV and model fakes (recorded by the fakes, never
+// written by hand), and no write to Supabase or the form.
+const EVALS = JSON.parse(readFileSync(new URL('./fixtures/remote-suggest-evals.json', import.meta.url), 'utf8'));
+
+for (const s of EVALS.scenarios) {
+  test(`eval: ${s.name}`, async () => {
+    const trace = [];
+    let form = [];
+    const page = { url: () => EVALS.pageUrl };
+    deps.connect = async () => (trace.push('browser.connect'), { contexts: () => [{ pages: () => [page] }], close: async () => void trace.push('browser.disconnect') });
+    deps.write = async () => (trace.push('form.write'), assert.fail('a suggestion never writes to the form')); // traced first: the action may swallow the throw
+    suggestDeps.readFields = async () => (trace.push('form.read'), structuredClone(form));
+    suggestDeps.cvText = async () => (trace.push('cv.text'), EVALS.cv);
+    suggestDeps.groq = async () => {
+      trace.push('model.call');
+      if (s.model.errorStatus) throw Object.assign(new Error('model unavailable'), { name: 'RemoteError', status: s.model.errorStatus });
+      return s.model.reply;
+    };
+    const user = { ...EVALS.user, ...s.userPatch };
+    for (const [i, press] of s.presses.entries()) {
+      const at = `press ${i + 1}`;
+      trace.length = 0;
+      form = EVALS.forms[press.form ?? 'standard'];
+      assert.ok(form, `${at}: unknown form ${press.form}`);
+      const sb = fakeSb({ user, session: row(s.session.id, s.session.owner ?? EVALS.user.id), trace });
+      const res = await postSuggest(String(s.session.id), { user: { id: 'uid-1' }, supabase: sb });
+      if ('status' in press.route) {
+        // A refusal: its status, and some message for the user; the wording may change.
+        assert.equal(res?.status, press.route.status, `${at}: status`);
+        assert.ok(typeof res.data?.error === 'string' && res.data.error.trim() !== '', `${at}: a user message`);
+      } else {
+        assert.deepEqual(res, press.route, `${at}: output`);
+      }
+      assert.deepEqual(trace, press.trace, `${at}: boundary trace`);
+      assert.deepEqual(sb.mutations, [], `${at}: no Supabase write`);
+    }
+  });
+}
