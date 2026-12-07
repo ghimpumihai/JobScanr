@@ -19,3 +19,7 @@ input, make its path use the full scope and add an example to the routing tests.
 ## Maintaining the classifier
 
 When adding or moving tests or fixtures, check `scripts/ci_scope.py` in the same PR. If a new path or shared dependency is not covered by the existing rule, update the classifier and add a routing case to `tests/test_ci_scope.py`. Include the test, fixtures, configuration and inputs from the other stack. If the current rule already covers them, say so in the PR rather than adding a redundant rule. Use full CI when the dependencies are unclear.
+
+## Batching releases
+
+For a batch of feature PRs, use `dev` as the integration branch only after it has a full CI run and is confirmed not to trigger deployment or production sync. Test the combined changes there, then open a `dev` to `main` release PR. Keep both long-lived branches. Delete a merged feature branch only after verifying the merge and confirming its tip hasn't moved and no other PR uses it.

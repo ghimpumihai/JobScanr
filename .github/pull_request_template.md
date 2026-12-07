@@ -51,7 +51,7 @@
 - [ ] Self-reviewed the code
 - [ ] Added unit tests for new functionality
 - [ ] Added integration tests where applicable
-- [ ] If tests or fixtures changed, reviewed the [CI classifier](../docs/ci-check-selection.md#maintaining-the-classifier) and updated its rules and routing tests when needed
+- [ ] If tests or fixtures changed, reviewed the [CI classifier](https://github.com/ghimpumihai/JobScanr/blob/main/docs/ci-check-selection.md#maintaining-the-classifier) and updated its rules and routing tests when needed
 - [ ] Existing tests pass locally
 - [ ] Updated documentation
 - [ ] Tested on mobile (if UI change)
