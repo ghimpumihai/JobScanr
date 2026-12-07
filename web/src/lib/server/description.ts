@@ -51,6 +51,11 @@ export function htmlToBlocks(html: string): Block[] {
       skip = Math.max(0, skip);
       continue;
     }
+    // Wrappers inside a list item belong to that bullet: one space, no new block.
+    if (!skip && kind === 'li' && /^(p|div|br|section)$/.test(tag)) {
+      text += ' ';
+      continue;
+    }
     if (/^(p|div|br|li|ul|ol|h[1-6]|section|tr|table)$/.test(tag)) {
       flush();
       kind = m[1] ? 'p' : tag === 'li' ? 'li' : /^h[1-6]$/.test(tag) ? 'h' : 'p';
