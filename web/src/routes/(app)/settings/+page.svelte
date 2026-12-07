@@ -38,6 +38,8 @@
   let locations = $state<string[]>([...(profile?.preferred_locations ?? [])]);
   let titles = $state<string[]>([...(profile?.target_keywords ?? [])]);
   let skips = $state<string[]>([...(profile?.excluded_keywords ?? [])]);
+  let skipsRevision = $state(0);
+  let savedSkipsRevision = $state(0);
   let mode = $state(profile?.auto_apply_mode === 'disabled' ? 'disabled' : 'approval_required');
   let drafts = $state(profile?.llm_drafts_enabled ?? false);
   let eeo = $state<Record<string, string>>({
@@ -95,6 +97,7 @@
   /** Posts the form to each action in turn; stops at the first failure. */
   async function save(key: string, actions: string[], body: FormData) {
     if (saving) return;
+    const submittedSkipsRevision = skipsRevision;
     saving = key;
     saved = null;
     msg = null;
@@ -108,8 +111,10 @@
         }
         msg = { text: String(result.data?.message ?? 'Saved.'), error: false, key };
       }
-      dirty = false;
-      saved = key;
+      if (key === 'search') savedSkipsRevision = submittedSkipsRevision;
+      dirty = key === 'search' && skipsRevision !== submittedSkipsRevision;
+      saved = dirty ? null : key;
+      if (dirty) msg = { text: 'Saved. Your newer edits still need saving.', error: false, key };
       clearTimeout(savedTimer);
       savedTimer = setTimeout(() => (saved = null), 2000);
       await invalidateAll();
@@ -138,6 +143,13 @@
     newItem[key] = '';
     dirty = true;
     return v && !list.some((x) => x.toLowerCase() === v.toLowerCase()) ? [...list, v] : list;
+  }
+
+  function editSkips(next: string[]) {
+    if (next === skips) return; // A blank or duplicate addition changes nothing.
+    skips = next;
+    skipsRevision++;
+    dirty = true;
   }
 
   // ---------- CV ----------
@@ -214,7 +226,7 @@
             <input type="hidden" name="seniorityLevels" value={JSON.stringify(levels)} />
             <input type="hidden" name="locations" value={JSON.stringify(locations)} />
             <input type="hidden" name="targetKeywords" value={JSON.stringify(titles)} />
-            <input type="hidden" name="excludedKeywords" value={JSON.stringify(skips)} />
+            <input type="hidden" name="excludedKeywords" value={JSON.stringify(skips)} disabled={skipsRevision === savedSkipsRevision} />
             <div class="block">
               <span class="lbl">Seniority</span>
               {#if defaultsShown.includes('levels')}<p class="help">Showing our defaults because you haven’t set your own. Edit them and save to make them yours.</p>{/if}
@@ -245,8 +257,9 @@
             <div class="block">
               <label class="lbl" for="ex">Titles to skip</label>
               <p class="help">Roles whose titles contain these never reach your Inbox.</p>
-              {@render tagList(skips, (v) => ((skips = skips.filter((x) => x !== v)), (dirty = true)))}
-              {@render adder('ex', 'ex', 'e.g. Rust, Staff', () => (skips = addTo(skips, 'ex')))}
+              {#if defaultsShown.includes('excluded_title_keywords') && skipsRevision === savedSkipsRevision}<p class="help">Using our default exclusions. Edit this list and save to set your own.</p>{/if}
+              {@render tagList(skips, (v) => editSkips(skips.filter((x) => x !== v)))}
+              {@render adder('ex', 'ex', 'e.g. Rust, Staff', () => editSkips(addTo(skips, 'ex')))}
             </div>
             <div style="display: flex; justify-content: flex-end; padding-top: 20px; border-top: 1px solid #1d2026">
               {@render saveButton('search', 'Save search')}
