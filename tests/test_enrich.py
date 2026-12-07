@@ -1,6 +1,7 @@
 import asyncio
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 import jobs.enrich as enrich
@@ -28,6 +29,7 @@ def test_enrich_fills_description_and_metadata(monkeypatch):
             "title": "Junior Software Engineer",
             "location": "Berlin",
             "description": None,
+            "ats_platform": "ashby",
             "ats_identifier": "acme",
             "external_id": "abc-123",
             "company_name": "Acme",
@@ -56,6 +58,7 @@ def test_enrich_silent_on_failure(monkeypatch):
             "title": "Junior Software Engineer",
             "location": "Berlin",
             "description": None,
+            "ats_platform": "ashby",
             "ats_identifier": "acme",
             "external_id": "x",
             "company_name": "Acme",
@@ -76,6 +79,7 @@ def test_workday_detail_updates_vague_location(monkeypatch):
             "title": "Junior Software Engineer",
             "location": "3 Locations",
             "description": None,
+            "ats_platform": "workday",
             "ats_identifier": "acme|wd5|AcmeCareers",
             "external_id": "slug_1",
             "external_path": "slug_1",
@@ -186,3 +190,47 @@ def test_fetch_detail_logs_exception(monkeypatch):
         assert result is None
         assert mock_debug.call_count == 3
         assert "Detail fetch attempt" in mock_debug.call_args[0][0]
+
+
+@pytest.mark.parametrize(
+    ("platform", "identifier"),
+    [("google", "Germany"), ("google", "Germany|Netherlands"), ("unknown", "acme"), (None, "acme")],
+)
+@pytest.mark.anyio
+async def test_unsupported_detail_never_requests_or_backs_off(platform, identifier, monkeypatch):
+    job = {"ats_identifier": identifier, "external_id": "123", "description": None}
+    if platform is not None:
+        job["ats_platform"] = platform
+    original = job.copy()
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+
+    def unexpected_request(request):
+        pytest.fail(f"unsupported provider sent a request to {request.url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unexpected_request)) as http:
+        await enrich.enrich_jobs([job], http)
+        assert await enrich._fetch_detail(job, http) is None
+    sleep.assert_not_awaited()
+    assert not enrich._needs_enrichment(job)
+    assert job == original
+
+
+@pytest.mark.anyio
+async def test_colliding_job_ids_only_update_the_target_that_produced_the_detail(monkeypatch):
+    shared = {"ats_identifier": "acme", "external_id": "42", "description": None}
+    ashby = {**shared, "ats_platform": "ashby", "url": "ashby-listing"}
+    smart = {**shared, "ats_platform": "smartrecruiters", "url": "smart-listing"}
+    populated = {**ashby, "description": "Already known", "url": "original"}
+    original = populated.copy()
+    ashby_detail = AsyncMock(return_value={"descriptionHtml": "<p>Ashby detail</p>", "externalUrl": "ashby-detail"})
+    smart_detail = AsyncMock(return_value={"descriptionHtml": "<p>Smart detail</p>", "externalUrl": "smart-detail"})
+    monkeypatch.setattr("scrapers.ashby.AshbyClient.get_job_detail", ashby_detail)
+    monkeypatch.setattr("scrapers.smartrecruiters.SmartRecruitersClient.get_job_detail", smart_detail)
+
+    await enrich.enrich_jobs([ashby, smart, populated], client=None)
+    ashby_detail.assert_awaited_once_with("acme", "42")
+    smart_detail.assert_awaited_once_with("acme", "42")
+    assert (ashby["description"], ashby["url"]) == ("Ashby detail", "ashby-detail")
+    assert (smart["description"], smart["url"]) == ("Smart detail", "smart-listing")
+    assert populated == original

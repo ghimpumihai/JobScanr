@@ -1,8 +1,7 @@
 """Detail-page enrichment for listings that ship without descriptions.
 
-Only Ashby today: its board-listing API omits descriptionHtml, but the
-ApiJobPosting detail query returns it (plus application deadline and
-compensation tiers we may surface later).
+Ashby, SmartRecruiters, and Workday expose descriptions on detail endpoints.
+Other providers keep their listing data as-is.
 
 Enrichment runs AFTER a cheap title/location prefilter so we only pay
 one extra request per plausible candidate, not per listing.
@@ -17,11 +16,15 @@ import httpx
 from config import PROFILE
 from jobs.match import _any_word, _normalize
 from models import JobPosting
+from scrapers.ashby import AshbyClient
 from scrapers.base import BlockedByChallenge, strip_html
+from scrapers.smartrecruiters import SmartRecruitersClient
+from scrapers.workday import WorkdayClient
 
 logger = logging.getLogger(__name__)
 
 CONCURRENCY = 8
+_DETAIL_CLIENTS = {"ashby": AshbyClient, "smartrecruiters": SmartRecruitersClient, "workday": WorkdayClient}
 
 # Salary ranges embedded in description text ("€48k – €55k",
 # "$120,000-$140,000", "£40-45k"). Employers rarely fill structured
@@ -118,29 +121,26 @@ def passes_prefilter_multiuser(job: JobPosting | dict, active_users: list[dict],
 
 
 def _needs_enrichment(job: JobPosting | dict) -> bool:
-    return job.get("description") is None and job.get("ats_identifier") is not None
+    return (
+        job.get("description") is None
+        and job.get("ats_identifier") is not None
+        and job.get("ats_platform") in _DETAIL_CLIENTS
+    )
 
 
 async def _fetch_detail(job: JobPosting | dict, client: httpx.AsyncClient) -> dict | None:
-    ident = job["ats_identifier"]
+    platform = job.get("ats_platform", "")
+    detail_client = _DETAIL_CLIENTS.get(platform)
+    ident = job.get("ats_identifier")
+    if detail_client is None or ident is None:
+        return None
     # Detail endpoints throttle intermittently right after big scrapes;
     # back off patiently — candidates are few and links no longer depend
     # on this succeeding (workday builds those from the listing itself).
     for attempt in range(3):
         try:
-            platform = job.get("ats_platform")
-            if platform == "smartrecruiters":
-                from scrapers.smartrecruiters import SmartRecruitersClient
-
-                detail = await SmartRecruitersClient(client).get_job_detail(ident, job["external_id"])
-            elif "|" in ident:  # workday: "tenant|wdN|Site"
-                from scrapers.workday import WorkdayClient
-
-                detail = await WorkdayClient(client).get_job_detail(ident, job["external_path"])
-            else:
-                from scrapers.ashby import AshbyClient
-
-                detail = await AshbyClient(client).get_job_detail(ident, job["external_id"])
+            posting = job["external_path"] if platform == "workday" else job["external_id"]
+            detail = await detail_client(client).get_job_detail(ident, posting)
             if detail is not None and detail.get("descriptionHtml"):
                 return detail
         except BlockedByChallenge:
@@ -175,22 +175,12 @@ async def enrich_jobs(
             return job, await _fetch_detail(job, client)
 
     results = await asyncio.gather(*(one(t) for t in targets))
-    lookup: dict[tuple[str, str], dict | None] = {}
     failures = 0
     for job, detail in results:
-        lookup[(job["ats_identifier"], job["external_id"])] = detail
-        if detail is None or not detail.get("descriptionHtml"):
+        if not detail or not detail.get("descriptionHtml"):
             failures += 1
-    if failures:
-        logger.warning(
-            "enrichment: %d/%d detail fetches incomplete (links/descriptions may be stale)", failures, len(targets)
-        )
-
-    for job in jobs:
-        key = (job.get("ats_identifier"), job.get("external_id"))
-        if key not in lookup or not lookup[key]:
+        if not detail:
             continue
-        detail = lookup[key]
         desc = detail.get("descriptionHtml")
         if desc:
             job["description"] = strip_html(desc)
@@ -202,8 +192,11 @@ async def enrich_jobs(
             job["compensation"] = "; ".join(summaries)
         if detail.get("locationText"):
             job["location"] = detail["locationText"]
-        if detail.get("externalUrl"):
-            # Workday's API path returns raw JSON in a browser; swap in the
-            # human-facing careers URL the detail response provides.
+        if detail.get("externalUrl") and job["ats_platform"] != "smartrecruiters":
+            # SmartRecruiters' listing URL is stable; its detail URL can change with the title.
             job["url"] = detail["externalUrl"]
+    if failures:
+        logger.warning(
+            "enrichment: %d/%d detail fetches incomplete (links/descriptions may be stale)", failures, len(targets)
+        )
     return jobs
