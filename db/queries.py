@@ -626,14 +626,16 @@ def get_user_unnotified_matches(user_id: int) -> list[dict]:
 def get_user_recent_application_activity(user_id: int) -> dict[str, list[dict]]:
     """Fetch recent applications grouped by status for personalized daily digest."""
     with get_connection() as conn, conn.cursor() as cur:
+        # Submitted today means applied today: a role staged earlier counts on the day it was marked applied.
+        # Rows from before applied_at existed fall back to created_at.
         cur.execute(
             """
             SELECT a.id, jp.title, c.name AS company_name, a.submitted_payload, a.created_at
             FROM applications a
             JOIN job_postings jp ON jp.id = a.job_posting_id
             JOIN companies c ON c.id = jp.company_id
-            WHERE a.user_id = %s AND a.status = 'submitted' AND a.created_at >= CURRENT_DATE
-            ORDER BY a.created_at DESC
+            WHERE a.user_id = %s AND a.status = 'submitted' AND COALESCE(a.applied_at, a.created_at) >= CURRENT_DATE
+            ORDER BY COALESCE(a.applied_at, a.created_at) DESC
             """,
             (user_id,),
         )
