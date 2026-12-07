@@ -95,10 +95,13 @@ async function jobDescription(platform: string, ident: string, externalId: strin
   }
 }
 
-/** Same-account Groq chat, with a bounded fallback when one model is rate-limited. */
+/**
+ * Same-account Groq chat, with a bounded fallback when one model is rate-limited. `onAttempt` runs synchronously just
+ * before each request is handed to the transport (#193): never for a model skipped in cooldown or a missing key.
+ */
 export async function groq(
   messages: { role: string; content: string }[],
-  { maxTokens = 1000, timeoutMs = 20_000 }: { maxTokens?: number; timeoutMs?: number } = {}
+  { maxTokens = 1000, timeoutMs = 20_000, onAttempt }: { maxTokens?: number; timeoutMs?: number; onAttempt?: () => void } = {}
 ): Promise<string> {
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) throw new RemoteError(503, 'Redraft is not set up on this server.');
@@ -108,13 +111,15 @@ export async function groq(
     if (!redraftDeps.groqCooldowns.available(model)) continue;
     let res: Response;
     try {
-      res = await redraftDeps.fetch(GROQ_URL, {
+      const init: RequestInit = {
         method: 'POST',
         headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
         // gpt-oss needs low effort to leave room to answer.
         body: JSON.stringify({ model, temperature: 0.3, max_tokens: maxTokens, ...(model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {}), messages }),
         signal
-      });
+      };
+      onAttempt?.();
+      res = await redraftDeps.fetch(GROQ_URL, init);
     } catch {
       throw new RemoteError(502, 'Could not reach the drafting service. Try again.');
     }
@@ -185,8 +190,8 @@ export async function redraft(
     if (!cv) throw new RemoteError(422, 'JobScanr cannot read the text of your CV, so it cannot redraft this answer.');
 
     const jd = await jobDescription(posting?.companies?.ats_platform ?? '', posting?.companies?.ats_identifier ?? '', String(posting?.external_id ?? ''));
-    spent = true;
-    content = await groq(redraftMessages(label, jd, cv, note));
+    // Kept once a request is actually sent, whatever its outcome; fallback to a second model is still one redraft.
+    content = await groq(redraftMessages(label, jd, cv, note), { onAttempt: () => (spent = true) });
   } catch (e) {
     if (!spent) {
       count.total -= 1;

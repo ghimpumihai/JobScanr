@@ -74,3 +74,60 @@ test('no forwarding on authorization failure or when routing is disabled', async
   assert.equal(calls.length, 2);
   assert.ok(calls.every(c => c.body.model === DEFAULT_MODEL));
 });
+
+// #193: onAttempt marks each real transport call, immediately before it, and nothing else.
+const attemptCases = [
+  { name: 'no key: no request, no attempt', status: 503, attempts: 0, setup: () => delete process.env.GROQ_API_KEY },
+  {
+    name: 'every model cooling down: no request, no attempt',
+    status: 429,
+    attempts: 0,
+    setup: async () => {
+      await redraftDeps.groqCooldowns.throttle(throttle(DEFAULT_MODEL), DEFAULT_MODEL);
+      await redraftDeps.groqCooldowns.throttle(throttle(fallback), fallback);
+    }
+  },
+  { name: 'scoped 429 then fallback: two attempts', answer: 'Fallback', attempts: 2, setup: () => queued.push(throttle(DEFAULT_MODEL), ok('Fallback')) },
+  { name: 'both models 429: two attempts', status: 429, attempts: 2, setup: () => queued.push(throttle(DEFAULT_MODEL), throttle(fallback)) },
+  {
+    name: 'transport throws synchronously: one attempt',
+    status: 502,
+    attempts: 1,
+    setup: () => {
+      const record = redraftDeps.fetch;
+      redraftDeps.fetch = (url, init) => {
+        void record(url, init).catch(() => {}); // records the call; its queue is empty on purpose
+        throw new TypeError('synthetic synchronous transport failure');
+      };
+    }
+  },
+  {
+    name: 'transport rejects: one attempt',
+    status: 502,
+    attempts: 1,
+    setup: () => {
+      redraftDeps.fetch = async (url, init) => {
+        calls.push({ url, init, body: JSON.parse(init.body) });
+        throw new TypeError('synthetic transport failure');
+      };
+    }
+  }
+];
+
+for (const c of attemptCases) {
+  test('onAttempt fires once per transport call: ' + c.name, async (t) => {
+    const key = process.env.GROQ_API_KEY;
+    t.after(() => (key === undefined ? delete process.env.GROQ_API_KEY : (process.env.GROQ_API_KEY = key)));
+    await c.setup();
+    let attempts = 0;
+    const record = redraftDeps.fetch;
+    const seenBefore = []; // attempts counted when each request was made
+    redraftDeps.fetch = (url, init) => (seenBefore.push(attempts), record(url, init));
+    const run = groq(messages, { onAttempt: () => attempts++ });
+    if (c.status) await assert.rejects(run, e => e.status === c.status);
+    else assert.equal(await run, c.answer);
+    assert.equal(calls.length, c.attempts, 'requests made');
+    assert.equal(attempts, c.attempts, 'attempts marked');
+    assert.deepEqual(seenBefore, seenBefore.map((_, i) => i + 1), 'each mark comes just before its request');
+  });
+}

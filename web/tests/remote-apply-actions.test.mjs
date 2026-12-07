@@ -720,6 +720,84 @@ test('redraft: a request that fails before Groq gives its slot back; a dead sess
   assert.equal(r.groq.length, 1); // checked before Groq is paid for
 });
 
+// --- #193: a slot is charged only once Groq is actually called ---
+
+const GROQ_ENV = ['GROQ_API_KEY', 'GROQ_MODEL', 'GROQ_FALLBACK_MODEL'];
+/** Saves the Groq settings for t.after, then clears the model choice so the default model and fallback apply. */
+function isolateGroqEnv(t) {
+  const saved = Object.fromEntries(GROQ_ENV.map((k) => [k, process.env[k]]));
+  t.after(() => { for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v); });
+  delete process.env.GROQ_MODEL;
+  delete process.env.GROQ_FALLBACK_MODEL;
+}
+/** Answers Groq calls with `answer(model)` (it may throw synchronously); the job board call goes to fakeRedraft's fetch. */
+function groqTransport(r, answer) {
+  const board = redraftDeps.fetch;
+  redraftDeps.fetch = (url, init) => {
+    if (!url.startsWith('https://api.groq.com/')) return board(url, init);
+    const body = JSON.parse(init.body);
+    r.groq.push(body);
+    return answer(body.model);
+  };
+}
+const groqOk = () => Response.json({ choices: [{ message: { content: 'I led the payments migration at Acme.' } }] });
+const groq429 = (model) => Response.json({ error: { message: `Rate limit reached for model ${model} in organization test` } }, { status: 429, headers: { 'Retry-After': '60' } });
+/** Every model in local cooldown: an organization-wide 429 recorded, with no request made. */
+const coolDownAllModels = () => redraftDeps.groqCooldowns.throttle(Response.json({ error: { message: 'Too many requests' } }, { status: 429 }), 'any');
+/** Redrafts `label` until its per-question cap answers; returns how many succeeded. */
+async function redraftsLeft(id, label, opts) {
+  for (let done = 0; done <= PER_QUESTION; done++) {
+    try {
+      await session_redraft(id, label, '', opts);
+    } catch (e) {
+      assert.ok(e.status === 429 && /each answer/.test(e.message), `cap expected, got ${e.status} ${e.message}`);
+      return done;
+    }
+  }
+  assert.fail('the per-question cap never answered');
+}
+
+const { DEFAULT_MODEL } = await vite.ssrLoadModule('/src/lib/server/remoteApply/groqRouting.ts');
+const chargeCases = [
+  { name: 'no API key: refunded', id: 560, status: 503, calls: 0, charged: false, setup: () => delete process.env.GROQ_API_KEY },
+  { name: 'every model cooling down: refunded', id: 561, status: 429, calls: 0, charged: false, setup: coolDownAllModels },
+  { name: 'transport throws synchronously: charged', id: 562, status: 502, calls: 1, charged: true, setup: (r) => groqTransport(r, () => { throw new TypeError('synthetic synchronous transport failure'); }) },
+  { name: 'transport rejects: charged', id: 563, status: 502, calls: 1, charged: true, setup: (r) => groqTransport(r, async () => { throw new TypeError('synthetic transport failure'); }) },
+  { name: 'both models 429: charged', id: 564, status: 429, calls: 2, charged: true, setup: (r) => groqTransport(r, groq429) },
+  { name: 'scoped 429 then fallback: charged once', id: 565, calls: 2, charged: true, setup: (r) => groqTransport(r, (model) => (model === DEFAULT_MODEL ? groq429(model) : groqOk())) }
+];
+
+for (const c of chargeCases) {
+  test(`redraft quota (#193): ${c.name}`, async (t) => {
+    isolateGroqEnv(t);
+    const r = fakeRedraft();
+    await c.setup(r);
+    const first = session_redraft(c.id, 'Question 4?', '');
+    if (c.status) await assert.rejects(first, (e) => e.status === c.status, `first call ${c.status}`);
+    else await first;
+    assert.equal(r.groq.length, c.calls, 'Groq requests for the first call');
+
+    // Back to a healthy Groq: what is left of this question's cap shows whether the first call was charged.
+    const healthy = fakeRedraft();
+    assert.equal(await redraftsLeft(c.id, 'Question 4?'), c.charged ? PER_QUESTION - 1 : PER_QUESTION);
+    assert.equal(healthy.groq.length, c.charged ? PER_QUESTION - 1 : PER_QUESTION, 'one request per later redraft');
+  });
+}
+
+test('redraft quota (#193): a cooldown with no request leaves the whole session cap', async (t) => {
+  isolateGroqEnv(t);
+  const questions = PER_SESSION + 1;
+  let r = fakeRedraft();
+  await coolDownAllModels();
+  await assert.rejects(session_redraft(566, 'Question 4?', '', { questions }), (e) => e.status === 429 && /busy/.test(e.message));
+  assert.equal(r.groq.length, 0);
+
+  r = fakeRedraft(); // cooldown over
+  for (let i = 0; i < PER_SESSION; i++) await session_redraft(566, `Question ${4 + i}?`, '', { questions });
+  await assert.rejects(session_redraft(566, `Question ${4 + PER_SESSION}?`, '', { questions }), (e) => e.status === 429 && /per form/.test(e.message));
+  assert.equal(r.groq.length, PER_SESSION);
+});
+
 // --- The daily cap is enforced by the database trigger ---
 
 test('start: the insert trigger rejecting the daily cap becomes the 429 message', async () => {
