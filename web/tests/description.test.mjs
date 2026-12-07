@@ -32,6 +32,35 @@ test('HTML becomes headings, paragraphs and lists of plain text; scripts and mar
   ]);
 });
 
+// A <p>, <div>, <br> or <section> inside an <li> is part of that bullet, not a new block. Whole-array deepEqual catches
+// a bullet split into several, text merged across a list boundary, a missing space and blocks out of order.
+test('list items wrapped in paragraphs stay bullets, and a paragraph between two lists stays between them', () => {
+  assert.deepEqual(htmlToBlocks('<ul><li><p>One</p></li><li><p>Two</p></li></ul><p>Between</p><ul><li><div>Three</div></li></ul>'), [
+    { li: ['One', 'Two'] },
+    { p: 'Between' },
+    { li: ['Three'] }
+  ]);
+});
+
+test('several paragraph, div, br and section wrappers inside one list item make one bullet joined by single spaces', () => {
+  assert.deepEqual(
+    htmlToBlocks(
+      '<ul><li><p>Lead</p><p>design reviews</p></li><li>Mentor<br>new engineers</li>' +
+        '<li><div><p>Own</p></div><section>on-call</section></li></ul>'
+    ),
+    [{ li: ['Lead design reviews', 'Mentor new engineers', 'Own on-call'] }]
+  );
+});
+
+test('an unclosed list item ends at the next item or the list end, and headings after the list are kept', () => {
+  assert.deepEqual(htmlToBlocks('<ul><li><p>A</p><li>B<br>C</ul><h3>Next</h3><p>Skills:</p><p>Go</p>'), [
+    { li: ['A', 'B C'] },
+    { h: 'Next' },
+    { h: 'Skills' },
+    { p: 'Go' }
+  ]);
+});
+
 test('Greenhouse: the escaped content is decoded once and read from the public board API', async () => {
   const f = fakeFetch({ content: '&lt;p&gt;Hello &amp;amp; welcome&lt;/p&gt;', updated_at: '2026-11-20T10:00:00Z' });
   const d = await fetchDescription('greenhouse', 'acme', '123', f);
