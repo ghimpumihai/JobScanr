@@ -286,6 +286,34 @@ test('saving merges, and empty optional fields are removed', async () => {
   assert.equal(w.row.screening_defaults.full_name, 'Jane Doe');
 });
 
+const ANSWERED = { screening_defaults: { custom: 1, full_name: 'A B', work_authorization: true, requires_sponsorship: false } };
+
+test('"Not set" clears stored work authorization and sponsorship, each on its own (#196)', async () => {
+  const w = world(ANSWERED);
+  ok(await run(w, 'savePreferences', { workAuth: '', requiresSponsorship: 'yes' }));
+  assert.deepEqual(w.row.screening_defaults, { custom: 1, full_name: 'A B', requires_sponsorship: true });
+  assert.equal((await load(w)).profile.work_authorization, '', 'shown as Not set after a reload');
+  ok(await run(w, 'savePreferences', { workAuth: '', requiresSponsorship: '' }));
+  assert.deepEqual(w.row.screening_defaults, { custom: 1, full_name: 'A B' }, 'other keys untouched');
+  const { profile } = await load(w);
+  assert.deepEqual([profile.work_authorization, profile.requires_sponsorship], ['', '']);
+});
+
+test('Yes and No save booleans, and an absent field leaves the stored answer alone (#196)', async () => {
+  const w = world(ANSWERED);
+  ok(await run(w, 'savePreferences', { workAuth: 'no', requiresSponsorship: 'yes' }));
+  assert.equal(w.row.screening_defaults.work_authorization, false);
+  assert.equal(w.row.screening_defaults.requires_sponsorship, true);
+  // The search form posts neither field.
+  ok(await run(w, 'savePreferences', { phone: '1', locations: JSON.stringify(['London']) }));
+  assert.equal(w.row.screening_defaults.work_authorization, false);
+  assert.equal(w.row.screening_defaults.requires_sponsorship, true);
+  ok(await run(w, 'savePreferences', { workAuth: 'yes', requiresSponsorship: 'no' }));
+  assert.deepEqual(w.row.screening_defaults, { custom: 1, full_name: 'A B', work_authorization: true, requires_sponsorship: false });
+  const { profile } = await load(w);
+  assert.deepEqual([profile.work_authorization, profile.requires_sponsorship], ['yes', 'no']);
+});
+
 test('invalid preferences write nothing', async () => {
   for (const fields of [
     { fullName: 'Jane' },

@@ -3,8 +3,9 @@
   import { deserialize } from '$app/forms';
   import { beforeNavigate, goto, invalidateAll } from '$app/navigation';
   import { page } from '$app/state';
-  import { DEGREES, EEO_FIELDS } from '$lib/eeo';
+  import { EEO_FIELDS } from '$lib/eeo';
   import Select from '$lib/components/Select.svelte';
+  import DetailsFields from './DetailsFields.svelte';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
@@ -66,7 +67,7 @@
   const markDirty = () => (dirty = true);
   const LEAVE = 'You have unsaved changes in this section. Leave without saving?';
   function pick(id: Section) {
-    if (id === section) return;
+    if (id === section || detailsSaving) return;
     if (dirty && !confirm(LEAVE)) return;
     dirty = false;
     msg = null;
@@ -78,6 +79,9 @@
 
   // ---------- saving: Saving… → Saved, the button keeps its size ----------
   let saving = $state<string | null>(null);
+  // Until a Details save has reloaded the page data, reopening Details would mount its fields from the old profile
+  // (#196), so the other tabs are disabled meanwhile. Saves in other sections lock nothing.
+  const detailsSaving = $derived(saving === 'details');
   let saved = $state<string | null>(null);
   let msg = $state<{ text: string; error: boolean; key: string } | null>(null);
   const answerKey = /^[ad]\d+$/; // a<id> saves, d<id> clears: their errors show under that answer, not at the page end
@@ -189,7 +193,7 @@
 
   <div class="secs" role="tablist" aria-label="Settings sections">
     {#each sections as s (s.id)}
-      <button class="sec" type="button" role="tab" aria-selected={s.id === section} onclick={() => pick(s.id)}>
+      <button class="sec" type="button" role="tab" aria-selected={s.id === section} disabled={detailsSaving && s.id !== section} onclick={() => pick(s.id)}>
         <span>{s.label}</span>
         {#if s.note}<span style="font-size: 12px; color: {s.warn ? '#ff7a7a' : '#9aa3b2'}">{s.note}</span>{/if}
       </button>
@@ -287,42 +291,7 @@
           </section>
 
           <form onsubmit={submitForm('details', 'savePreferences', 'saveEducation')}>
-            <div class="block">
-              <h3 class="lbl" style="margin: 0">Contact and profile</h3>
-              <div class="two">
-                <label class="field">First and last name<input class="input" name="fullName" autocomplete="name" value={profile?.full_name ?? ''} /></label>
-                <label class="field">Email (from your Google account)<input class="input" value={profile?.email ?? ''} readonly /></label>
-                <label class="field">Phone<input class="input" name="phone" type="tel" autocomplete="tel" value={profile?.phone ?? ''} /></label>
-                <label class="field">Where you live now<input class="input" name="location" value={profile?.location ?? ''} /></label>
-                <label class="field">LinkedIn<input class="input" name="linkedin" type="url" placeholder="https://" value={profile?.linkedin ?? ''} /></label>
-                <label class="field">GitHub<input class="input" name="github" type="url" placeholder="https://" value={profile?.github ?? ''} /></label>
-                <label class="field">Portfolio<input class="input" name="portfolio" type="url" placeholder="https://" value={profile?.portfolio ?? ''} /></label>
-                <label class="field">Years of experience<input class="input" name="yearsExperience" type="number" min="0" max="50" value={profile?.years_experience ?? ''} /></label>
-                <label class="field">Notice period (days)<input class="input" name="noticePeriodDays" type="number" min="0" max="365" value={profile?.notice_period_days ?? ''} /></label>
-                <label class="field"><span id="lbl-workAuth">Allowed to work in your target countries?</span>
-                  <Select name="workAuth" labelledby="lbl-workAuth" onvaluechange={markDirty} value={profile?.work_authorization ?? ''} options={[{ value: '', label: 'Not set' }, { value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }]} />
-                </label>
-                <label class="field"><span id="lbl-requiresSponsorship">Need visa sponsorship, now or later?</span>
-                  <Select name="requiresSponsorship" labelledby="lbl-requiresSponsorship" onvaluechange={markDirty} value={profile?.requires_sponsorship ?? ''} options={[{ value: '', label: 'Not set' }, { value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }]} />
-                </label>
-              </div>
-              <p class="help">
-                Fill it for me never types these two into a form: the answer depends on the job’s country, so you answer
-                each form’s work-permit, visa and salary questions yourself.
-              </p>
-            </div>
-            <div class="block">
-              <h3 class="lbl" style="margin: 0">Education</h3>
-              <p class="help">Your highest degree. Fill it for me picks the matching school and degree in the form’s lists.</p>
-              <div class="two">
-                <label class="field">School or university<input class="input" name="school" maxlength="120" value={profile?.education?.school ?? ''} /></label>
-                <label class="field"><span id="lbl-degree">Degree</span>
-                  <Select name="degree" labelledby="lbl-degree" onvaluechange={markDirty} value={profile?.education?.degree ?? ''} options={[{ value: '', label: 'Not set' }, ...DEGREES]} />
-                </label>
-                <label class="field">Field of study<input class="input" name="fieldOfStudy" maxlength="120" value={profile?.education?.field_of_study ?? ''} /></label>
-                <label class="field">Graduation year<input class="input" name="graduationYear" type="number" min={data.gradYear.min} max={data.gradYear.max} value={profile?.education?.graduation_year ?? ''} /></label>
-              </div>
-            </div>
+            <DetailsFields profile={data.profile} gradYear={data.gradYear} {markDirty} />
             <div style="display: flex; justify-content: flex-end; padding-top: 20px; border-top: 1px solid #1d2026">
               {@render saveButton('details', 'Save details')}
             </div>
