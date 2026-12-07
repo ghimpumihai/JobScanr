@@ -230,7 +230,11 @@ export function locationChoice(labels: string[], location: string): number {
     return n === city || n.startsWith(`${city} `) ? [i] : [];
   });
   if (starts.length === 1 && (!rest.length || normalizeQuestion(labels[starts[0]]) === city)) return starts[0];
-  const named = starts.filter((i) => rest.length && rest.every((part) => ` ${normalizeQuestion(labels[i])} `.includes(` ${part} `)));
+  // Qualifiers are checked only after the city, so "Kansas City, Missouri" does not satisfy "Kansas".
+  const named = starts.filter((i) => {
+    const suffix = normalizeQuestion(labels[i]).slice(city.length).trim();
+    return rest.length && rest.every((part) => ` ${suffix} `.includes(` ${part} `));
+  });
   return named.length === 1 ? named[0] : -1;
 }
 

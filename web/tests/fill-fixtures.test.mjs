@@ -1079,6 +1079,14 @@ test('locationChoice: even the only qualified city must agree with the profile q
   assert.equal(locationChoice(['London, Ontario, Canada'], 'London'), 0); // no profile qualifiers to check
 });
 
+test('locationChoice: qualifiers are matched only after the city, never inside it', () => {
+  const profile = 'Kansas City, Kansas, United States';
+  assert.equal(locationChoice(['Kansas City, Missouri, United States'], profile), -1); // "Kansas" is only in the city
+  const both = ['Kansas City, Missouri, United States', 'Kansas City, Kansas, United States'];
+  assert.equal(locationChoice(both, profile), 1);
+  assert.equal(locationChoice(both, 'Kansas City, Missouri, United States'), 0);
+});
+
 test('a location lookup leaves a sole conflicting city for review, but still picks matching or bare cities', async () => {
   const profile = { location: 'London, Ontario, Canada' };
   const scenarios = [
