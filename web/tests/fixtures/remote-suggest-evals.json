@@ -1,0 +1,95 @@
+{
+  "about": "Offline regression evals for the remoteSuggest action (#218). Synthetic data only. Each press is one POST to the real action and reads the form named by its `form` (default `standard`). `route` is the action's exact success output, or for a refusal its status (the error message only has to be present). `trace` lists, in order, the calls seen at the browser, form, CV and model fakes. See docs/agent-evals.md.",
+  "cv": "Sam Example. Backend engineer at Northwind Ltd since 2023. Lives in London.",
+  "user": {
+    "id": 7,
+    "email": "sam@example.invalid",
+    "resume_storage_path": "uid-1/eval-cv.pdf",
+    "resume_filename": "Sam Example CV.pdf",
+    "llm_drafts_enabled": true,
+    "screening_defaults": { "education": { "school": "Example University", "degree": "bachelors", "graduation_year": 2022 } },
+    "resume_data": { "location": "London, United Kingdom" }
+  },
+  "pageUrl": "https://job-boards.greenhouse.io/embed/job_app?for=acme&token=1",
+  "forms": {
+    "standard": [
+      { "key": "name:employer", "label": "Who is your current or previous employer?", "kind": "text", "value": "", "required": true },
+      { "key": "name:country", "label": "Which country do you live in?", "kind": "select", "value": "", "required": true, "options": ["Romania", "United Kingdom", "United States"] },
+      { "key": "name:gender", "label": "Gender", "kind": "select", "value": "", "required": true, "eeo": true, "options": ["Woman", "Man"] },
+      { "key": "name:first_name", "label": "First Name", "kind": "text", "value": "Sam", "required": true }
+    ],
+    "nothing_to_ask": [
+      { "key": "name:gender", "label": "Gender", "kind": "select", "value": "", "required": true, "eeo": true, "options": ["Woman", "Man"] },
+      { "key": "name:first_name", "label": "First Name", "kind": "text", "value": "Sam", "required": true },
+      { "key": "name:motivation", "label": "Why do you want to join us?", "kind": "long", "value": "", "required": true },
+      { "key": "name:salary", "label": "What are your salary expectations?", "kind": "text", "value": "", "required": true },
+      { "key": "name:updates", "label": "Send me job updates", "kind": "checkbox", "value": "", "required": true },
+      { "key": "name:website", "label": "Website", "kind": "text", "value": "", "required": false }
+    ]
+  },
+  "scenarios": [
+    {
+      "name": "success: answers are normalized and returned by field key",
+      "session": { "id": 901 },
+      "model": { "reply": "Here you go: {\"1\": \"  Northwind   Ltd \", \"2\": \"united kingdom\"}" },
+      "presses": [
+        {
+          "route": { "remote": { "suggestions": [{ "key": "name:employer", "value": "Northwind Ltd" }, { "key": "name:country", "value": "United Kingdom" }] } },
+          "trace": ["browser.connect", "form.read", "browser.disconnect", "cv.download", "cv.text", "model.call"]
+        }
+      ]
+    },
+    {
+      "name": "opt-out: drafted answers off is refused before the browser, CV or model",
+      "session": { "id": 902 },
+      "userPatch": { "llm_drafts_enabled": false },
+      "model": { "reply": "{\"1\": \"Northwind Ltd\"}" },
+      "presses": [{ "route": { "status": 403 }, "trace": [] }]
+    },
+    {
+      "name": "wrong owner: another user's session is refused before the browser, CV or model",
+      "session": { "id": 903, "owner": 3 },
+      "model": { "reply": "{\"1\": \"Northwind Ltd\"}" },
+      "presses": [{ "route": { "status": 404 }, "trace": [] }]
+    },
+    {
+      "name": "malformed reply: no JSON object gives no suggestions",
+      "session": { "id": 904 },
+      "model": { "reply": "Sure! Northwind Ltd, United Kingdom." },
+      "presses": [{ "route": { "remote": { "suggestions": [] } }, "trace": ["browser.connect", "form.read", "browser.disconnect", "cv.download", "cv.text", "model.call"] }]
+    },
+    {
+      "name": "invalid options: an answer outside the field's options and an unasked number are dropped",
+      "session": { "id": 905 },
+      "model": { "reply": "{\"1\": \"Northwind Ltd\", \"2\": \"Atlantis\", \"3\": \"Woman\"}" },
+      "presses": [
+        {
+          "route": { "remote": { "suggestions": [{ "key": "name:employer", "value": "Northwind Ltd" }] } },
+          "trace": ["browser.connect", "form.read", "browser.disconnect", "cv.download", "cv.text", "model.call"]
+        }
+      ]
+    },
+    {
+      "name": "model 429: the call is used and a retry in the same session is refused before the form, CV or model",
+      "session": { "id": 906 },
+      "model": { "errorStatus": 429 },
+      "presses": [
+        { "route": { "remote": { "suggestions": [] } }, "trace": ["browser.connect", "form.read", "browser.disconnect", "cv.download", "cv.text", "model.call"] },
+        { "route": { "status": 429 }, "trace": ["browser.connect", "browser.disconnect"] }
+      ]
+    },
+    {
+      "name": "nothing to ask: no CV or model access and the call is kept; the same session can then ask about the standard form",
+      "session": { "id": 907 },
+      "model": { "reply": "{\"1\": \"Northwind Ltd\", \"2\": \"United Kingdom\"}" },
+      "presses": [
+        { "form": "nothing_to_ask", "route": { "remote": { "suggestions": [] } }, "trace": ["browser.connect", "form.read", "browser.disconnect"] },
+        {
+          "form": "standard",
+          "route": { "remote": { "suggestions": [{ "key": "name:employer", "value": "Northwind Ltd" }, { "key": "name:country", "value": "United Kingdom" }] } },
+          "trace": ["browser.connect", "form.read", "browser.disconnect", "cv.download", "cv.text", "model.call"]
+        }
+      ]
+    }
+  ]
+}
