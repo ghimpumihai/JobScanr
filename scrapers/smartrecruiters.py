@@ -59,6 +59,7 @@ class SmartRecruitersClient(BaseClient):
                 jobs.append(
                     {
                         "external_id": posting_id,
+                        "ats_identifier": ats_identifier,
                         "title": title,
                         "location": location,
                         "department": department,

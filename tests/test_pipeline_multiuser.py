@@ -468,7 +468,13 @@ def test_prefilter_multiuser_falls_back_to_default_for_incomplete_profile():
 def test_enrich_jobs_without_profile_does_not_refilter(monkeypatch):
     # The pipeline already filtered across all users; a second filter with the default profile
     # would skip jobs that only another user's profile accepts.
-    job = {"ats_identifier": "acme", "external_id": "1", "title": "Data Analyst", "location": "Oslo"}
+    job = {
+        "ats_platform": "ashby",
+        "ats_identifier": "acme",
+        "external_id": "1",
+        "title": "Data Analyst",
+        "location": "Oslo",
+    }
 
     async def fake_fetch(job, client):
         return {"descriptionHtml": "<p>Hello</p>"}

@@ -121,3 +121,40 @@ async def test_smartrecruiters_get_jobs_stops_at_the_page_cap():
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         jobs = await SmartRecruitersClient(http).get_jobs("endless")
     assert len(requests) == smartrecruiters.MAX_PAGES == len(jobs)
+
+
+@pytest.mark.anyio
+async def test_board_listing_enriched_before_profile_match_without_changing_url():
+    from jobs.enrich import enrich_jobs
+    from jobs.match import matches_profile
+    from jobs.scrape_and_notify import fetch_company
+
+    company = {"id": 1, "name": "TestCo", "ats_platform": "smartrecruiters", "ats_identifier": "testco"}
+    profile = {"titles": ["software engineer"], "levels": ["junior"], "locations": ["cluj"]}
+    listing_path = "/v1/companies/testco/postings"
+    detail_path = f"{listing_path}/1001"
+    seen = []
+
+    def handler(request):
+        path = request.url.path
+        seen.append((request.method, path))
+        if path == listing_path:
+            return httpx.Response(200, json={**SAMPLE_POSTINGS_PAGE1, "totalFound": 1})
+        if path == detail_path:
+            return httpx.Response(
+                200,
+                json={
+                    "postingUrl": "https://jobs.smartrecruiters.com/testco/1001-slug",
+                    "jobAd": {"sections": {"qualifications": {"text": "<p>Requires 5+ years of experience.</p>"}}},
+                },
+            )
+        pytest.fail(f"unexpected detail request: {request.url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        [job] = await fetch_company(http, company)
+        assert matches_profile(job, profile)
+        await enrich_jobs([job], http, profile)
+    assert seen == [("GET", listing_path), ("GET", detail_path)]
+    assert job["description"] == "Requires 5+ years of experience."
+    assert job["url"] == "https://jobs.smartrecruiters.com/testco/1001"
+    assert not matches_profile(job, profile)
