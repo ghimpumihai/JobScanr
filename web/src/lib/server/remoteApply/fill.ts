@@ -219,8 +219,8 @@ function standardValues(profile: FillProfile): Record<StandardKey, string | unde
 }
 
 /**
- * Index of the location option for the profile's `location` ("London, United Kingdom"), or -1: the options that start
- * with its city as whole words; when several do, the one that also names every other part. Never guesses between two.
+ * Index of the location option whose city and qualifiers match the profile ("London, United Kingdom"), or -1.
+ * A sole city match is sufficient when the option or profile has no qualifiers.
  */
 export function locationChoice(labels: string[], location: string): number {
   const [city, ...rest] = location.split(',').map(normalizeQuestion).filter(Boolean);
@@ -229,7 +229,7 @@ export function locationChoice(labels: string[], location: string): number {
     const n = normalizeQuestion(l);
     return n === city || n.startsWith(`${city} `) ? [i] : [];
   });
-  if (starts.length <= 1) return starts[0] ?? -1;
+  if (starts.length === 1 && (!rest.length || normalizeQuestion(labels[starts[0]]) === city)) return starts[0];
   const named = starts.filter((i) => rest.length && rest.every((part) => ` ${normalizeQuestion(labels[i])} `.includes(` ${part} `)));
   return named.length === 1 ? named[0] : -1;
 }
