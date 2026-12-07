@@ -86,3 +86,51 @@ def test_empty_catalog_bootstraps_without_real_requests(catalog, monkeypatch, ex
     assert harvester.main() == 0
     rows = json.loads(catalog.read_text(encoding="utf-8"))
     assert [row["ats_identifier"] for row in rows] == ["acme"]
+
+
+def test_valid_existing_catalog_is_preserved_and_extended(catalog, monkeypatch):
+    existing_row = {
+        "company_name": "Existing Co",
+        "career_url": "https://job-boards.greenhouse.io/existingco",
+        "ats_platform": "greenhouse",
+        "ats_identifier": "existingco",
+        "notes": "synthetic extra field",
+    }
+    catalog.parent.mkdir()
+    catalog.write_text(json.dumps([existing_row]), encoding="utf-8")
+    src = "https://fixtures.example/jobs.json"
+    monkeypatch.setattr(harvester, "SOURCES", [src])
+
+    def respond(request):
+        assert str(request.url) == src
+        return httpx.Response(
+            200,
+            json=[
+                {"company_name": "Existing Co Renamed", "url": "https://boards.greenhouse.io/existingco/jobs/9"},
+                {"company_name": "Newco", "url": "https://jobs.lever.co/newco/abc"},
+            ],
+        )
+
+    validated = []
+
+    async def verify(client, row):
+        validated.append((row["ats_platform"], row["ats_identifier"]))
+        return {**row, "ok": True, "detail": "synthetic"}
+
+    real_client = httpx.AsyncClient
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(harvester.httpx, "AsyncClient", lambda **kwargs: real_client(transport=transport, **kwargs))
+    monkeypatch.setattr(harvester, "validate_company", verify)
+
+    assert harvester.main() == 0
+    assert validated == [("lever", "newco")]
+    rows = json.loads(catalog.read_text(encoding="utf-8"))
+    assert rows == [
+        existing_row,
+        {
+            "company_name": "Newco",
+            "career_url": "https://jobs.lever.co/newco",
+            "ats_platform": "lever",
+            "ats_identifier": "newco",
+        },
+    ]
