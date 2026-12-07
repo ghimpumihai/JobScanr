@@ -28,6 +28,10 @@ python -m seed.seed --staging                             # sync companies to st
 python -m scripts.test_email --limit 5                    # preview email digest rendering
 ```
 
+## Changed-file CI
+
+When adding or moving tests or fixtures, follow the [classifier update rule](docs/ci-check-selection.md#maintaining-the-classifier) in the same PR.
+
 ## Architectural Gotchas & Guardrails
 
 - **Database Connection Pooler**: Database is Supabase PostgreSQL. Direct host (`db.<ref>.supabase.co`) is IPv6-only; always use the Session Pooler host (`aws-0-*.pooler.supabase.com:5432`) to prevent connection failures in IPv4-only environments.
