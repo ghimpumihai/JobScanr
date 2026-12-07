@@ -2,6 +2,7 @@
 // protect_user_worker_fields (db/schema.sql), so it does not prove the SQL itself.
 import assert from 'node:assert/strict';
 import { after, mock, test } from 'node:test';
+import defaults from '../../profile.json' with { type: 'json' };
 import { createServer } from 'vite';
 
 process.env.SUPABASE_URL = 'https://x.supabase.co';
@@ -245,6 +246,22 @@ const STORED = {
   profile_filters: { custom: 1, titles: ['a'] },
   resume_data: { skills: ['python'], phone: '1', urls: { twitter: 't', github: 'https://g.example' } }
 };
+
+test('title exclusions inherit only without a stored list; [] is an intentional override (#202)', async () => {
+  const key = 'excluded_title_keywords';
+  for (const [filters, inherited] of [[{}, true], [{ [key]: null }, true], [{ [key]: 'not a list' }, true], [{ [key]: [] }, false], [{ [key]: ['lead'] }, false]]) {
+    const { profile } = await load(world({ profile_filters: filters }));
+    assert.deepEqual(profile.excluded_keywords, inherited ? defaults[key] : filters[key]);
+    assert.equal(profile.defaults_shown.includes(key), inherited);
+  }
+
+  const w = world();
+  ok(await run(w, 'savePreferences', { locations: '["London"]' }));
+  assert.deepEqual(w.row.profile_filters, { locations: ['London'] });
+  ok(await run(w, 'savePreferences', { excludedKeywords: '[]' }));
+  assert.deepEqual(w.row.profile_filters, { locations: ['London'], [key]: [] });
+  assert.deepEqual((await load(w)).profile.excluded_keywords, []);
+});
 
 test('absent fields leave stored values alone', async () => {
   const w = world(STORED);

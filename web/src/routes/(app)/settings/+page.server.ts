@@ -9,8 +9,7 @@ import { DEGREES, EEO_FIELDS, PREFER_NOT } from '$lib/eeo';
 import { gradYearBounds } from '$lib/graduation';
 import DEFAULTS from '../../../../../profile.json';
 
-// The matcher falls back to profile.json for an empty list, so show those defaults rather than an empty field.
-const DEFAULTED = ['levels', 'locations', 'titles'] as const;
+const DEFAULTED = ['levels', 'locations', 'titles', 'excluded_title_keywords'] as const;
 
 const MOCK_PROFILE: UserProfile = {
   id: 1,
@@ -173,7 +172,10 @@ async function loadSettings({ locals }: { locals: App.Locals }) {
 
     const urls = data.resume_data?.urls ?? {};
     const stored = data.profile_filters ?? {};
-    const defaultsShown = DEFAULTED.filter((k) => !stored[k]?.length);
+    // An explicit [] turns off title exclusions; the three required filters inherit on [] as well.
+    const defaultsShown = DEFAULTED.filter((k) =>
+      k === 'excluded_title_keywords' ? !Array.isArray(stored[k]) : !stored[k]?.length
+    );
     const filters = { ...stored, ...Object.fromEntries(defaultsShown.map((k) => [k, DEFAULTS[k]])) };
     const liveProfile: UserProfile = {
       id: data.id,
@@ -197,7 +199,7 @@ async function loadSettings({ locals }: { locals: App.Locals }) {
       // The matcher reads `titles`; this is the same list.
       target_keywords: filters.titles,
       defaults_shown: defaultsShown,
-      excluded_keywords: data.profile_filters?.excluded_title_keywords ?? [],
+      excluded_keywords: filters.excluded_title_keywords,
       work_authorization: boolLabel(data.screening_defaults?.work_authorization),
       requires_sponsorship: boolLabel(data.screening_defaults?.requires_sponsorship),
       years_experience: data.screening_defaults?.years_experience,
