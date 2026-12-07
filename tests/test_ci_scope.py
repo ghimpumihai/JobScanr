@@ -27,6 +27,8 @@ from scripts.ci_scope import classify, scope_for_merge
         (["jobs/apply/draft_prompt.json"], "full"),
         (["tests/fixtures/question_keys.json"], "full"),
         (["tests/test_schema_postgres.py"], "full"),
+        (["tests/conftest.py"], "full"),
+        (["tests/schema/conftest.py"], "full"),
         (["web/a.ts", "new/thing"], "full"),
         (["web/../jobs/example.py"], "full"),
     ],

@@ -28,6 +28,7 @@ def classify(paths: Iterable[str]) -> str:
         elif (
             root in PYTHON_DIRS
             and parsed.suffix == ".py"
+            and parsed.name != "conftest.py"
             and not path.startswith(("jobs/apply/", "tests/test_schema_"))
             and path not in {"scripts/ci_scope.py", "scripts/apply_schema.py"}
         ):
