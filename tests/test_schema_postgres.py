@@ -185,6 +185,54 @@ def test_touch_seen_jobs_refreshes_last_seen_at(db, monkeypatch):
         assert cur.fetchone()[0] is True
 
 
+def test_submitted_today_in_the_digest_follows_the_day_the_role_was_applied_to(db, monkeypatch):
+    conn, ids = db
+    # (created, applied) as offsets from the start of today, so the order does not depend on the clock and no row
+    # slips into yesterday near midnight. Each role was applied to after it was staged.
+    rows = {
+        "staged_earlier_applied_today": ("-3 days 9 hours", "20 minutes"),
+        "applied_yesterday": ("-5 days", "-1 day 10 hours"),
+        "legacy_created_today": ("10 minutes", None),  # from before applied_at was recorded
+        "legacy_created_earlier": ("-2 days", None),
+    }
+    apps: dict[str, tuple[int, object]] = {}
+    jobs: list[int] = []
+    with conn.cursor() as cur:
+        try:
+            for name, (created, applied) in rows.items():
+                cur.execute(
+                    "INSERT INTO job_postings (external_id, company_id, title) VALUES (%s, %s, %s) RETURNING id",
+                    (f"digest-{uuid.uuid4()}", ids["company"], name),
+                )
+                jobs.append(cur.fetchone()[0])
+                cur.execute(
+                    """
+                    INSERT INTO applications (user_id, job_posting_id, status, created_at, applied_at)
+                    VALUES (%s, %s, 'submitted', CURRENT_DATE + %s::interval, CURRENT_DATE + %s::interval)
+                    RETURNING id, created_at
+                    """,
+                    (ids["a_user"], jobs[-1], created, applied),
+                )
+                app_id, created_at = cur.fetchone()
+                apps[name] = (app_id, created_at)
+
+            monkeypatch.setattr(config, "DATABASE_URL", URL)
+            try:
+                activity = queries.get_user_recent_application_activity(ids["a_user"])
+            finally:
+                queries.close_pool()
+        finally:
+            cur.execute("DELETE FROM applications WHERE id = ANY(%s)", ([a for a, _ in apps.values()],))
+            cur.execute("DELETE FROM job_postings WHERE id = ANY(%s)", (jobs,))
+
+    ours = {app_id for app_id, _ in apps.values()}
+    submitted = [
+        (r["application_id"], r["created_at"]) for r in activity["submitted_today"] if r["application_id"] in ours
+    ]
+    # Newest application first, and the digest still shows when each role was first staged.
+    assert submitted == [apps["staged_earlier_applied_today"], apps["legacy_created_today"]]
+
+
 def test_the_daily_cap_of_remote_sessions_is_enforced_by_the_database(db):
     conn, ids = db
     insert = "INSERT INTO remote_apply_sessions (application_id, user_id, provider) VALUES (%s, %s, 'browserbase')"
