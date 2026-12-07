@@ -25,7 +25,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install linters and type checkers
-        run: pip install ruff mypy httpx psycopg[binary,pool] python-dotenv
+        run: pip install ruff mypy httpx psycopg[binary,pool] python-dotenv -c requirements-dev.txt
       - name: Run Ruff Lint
         run: ruff check .
       - name: Run Ruff Format Check
