@@ -87,7 +87,7 @@ export function viewSize(width: unknown, height: unknown): ViewSize | undefined 
 }
 
 export type SessionState = 'open' | 'submitted' | 'abandoned' | 'expired' | 'error' | 'posting_gone';
-/** What a check reports; `unrecorded`: the employer confirmed it, but marking it Applied failed. */
+/** `submitted` and `unrecorded` both mean employer confirmation; only `submitted` verifies Applied in the tracker. */
 export type CheckState = SessionState | 'unrecorded';
 
 export const isPdf = (name: string | null | undefined) => (name ?? '').toLowerCase().endsWith('.pdf');
@@ -327,6 +327,24 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
   }
 }
 
+/** Keep the same compare-and-set as Mark as Applied; never overwrite a newer tracker status. */
+async function recordApplied(sb: SupabaseClient, id: number): Promise<boolean> {
+  const submitted = (row: { id: number; status: string } | null | undefined) => row?.id === id && row.status === 'submitted';
+  try {
+    const { data, error } = await sb.from('applications').update({ status: 'submitted' })
+      .eq('id', id).eq('status', 'manual_apply').select('id, status');
+    if (!error && data?.length === 1 && submitted(data[0])) return true;
+  } catch {
+    // The request may have been applied even though no response reached us.
+  }
+  try {
+    const { data, error } = await sb.from('applications').select('id, status').eq('id', id).maybeSingle();
+    return !error && submitted(data);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Checks an open session: records Applied on the employer's confirmation page, closes it when the switch is off or
  * it is too old. With `final` (the user closed the view), an unconfirmed session is closed as abandoned.
@@ -334,10 +352,14 @@ export async function startSession(sb: SupabaseClient, authUserId: string, appli
 export async function checkSession(sb: SupabaseClient, sessionId: number, final = false): Promise<{ state: CheckState; captcha?: boolean }> {
   const { data: row } = await sb
     .from('remote_apply_sessions')
-    .select('id, status, provider, provider_session_id, provider_session_sig, captcha_seen, started_at, application_id, applications!inner(job_postings!inner(companies!inner(ats_platform)))')
+    .select('id, status, provider, provider_session_id, provider_session_sig, captcha_seen, started_at, application_id, applications!inner(status, job_postings!inner(companies!inner(ats_platform)))')
     .eq('id', sessionId)
     .single();
   if (!row) throw new RemoteError(404, 'Session not found.');
+  if (row.status === 'submitted') {
+    // The saved session is evidence of employer confirmation, not evidence of the current tracker status.
+    return { state: (row.applications as { status?: string } | null)?.status === 'submitted' ? 'submitted' : 'unrecorded' };
+  }
   if (row.status !== 'open') return { state: row.status };
 
   // provider_session_id is user-writable: never hand an id this server did not sign to the provider with its credentials.
@@ -391,15 +413,9 @@ export async function checkSession(sb: SupabaseClient, sessionId: number, final 
     const body = formPresent ? '' : (await page.locator('body').innerText({ timeout: 5_000 }).catch(() => '')).slice(0, 20_000);
     const captcha = row.captcha_seen || (await deps.captchaVisible(page));
     if (isConfirmation(platform, page.url(), body, formPresent)) {
-      // The same compare-and-set as Mark as Applied; if the user already marked it, nothing changes.
-      const { error: markError } = await sb
-        .from('applications')
-        .update({ status: 'submitted' })
-        .eq('id', row.application_id)
-        .eq('status', 'manual_apply')
-        .select('id');
+      const recorded = await recordApplied(sb, row.application_id);
       await close('submitted', { captcha_seen: captcha });
-      return { state: markError ? 'unrecorded' : 'submitted' };
+      return { state: recorded ? 'submitted' : 'unrecorded' };
     }
     if (final || ending) return close(final ? 'abandoned' : 'expired', { captcha_seen: captcha });
     if (captcha && !row.captcha_seen) await sb.from('remote_apply_sessions').update({ captcha_seen: true }).eq('id', row.id);

@@ -48,13 +48,15 @@ const PLAN = {
 };
 
 /** Records every query; answers per table and operation. */
-function fakeSb({ user = USER, app = APP, count = 0, plan = PLAN, cv = Buffer.from('%PDF'), insertError = null, row = null, saveError = null, markError = null, stale = [], memory = [], answers = null } = {}) {
+function fakeSb({ user = USER, app = APP, count = 0, plan = PLAN, cv = Buffer.from('%PDF'), insertError = null, row = null, saveError = null, markError = null, trackerReadError = null, markedRows, stale = [], memory = [], answers = null } = {}) {
   const log = [];
   const answer = (q) => {
     if (q.table === 'users') return { data: user, error: user ? null : { message: 'x' } };
     if (q.table === 'applications') {
-      if (q.op !== 'update') return { data: app };
-      return markError ? { data: null, error: markError } : { data: [{ id: app?.id }] };
+      if (q.op !== 'update') return { data: trackerReadError ? null : app, error: trackerReadError };
+      if (markError instanceof Error) throw markError;
+      const matches = app && q.filters.every(([k, v]) => app[k] === v);
+      return markError ? { data: null, error: markError } : { data: markedRows ?? (matches ? [{ ...app, ...q.values }] : []) };
     }
     if (q.table === 'application_fill_plans') return { data: plan ? { plan } : null };
     if (q.table === 'user_answers') return answers ? answers(q) : { data: memory, error: null };
@@ -75,6 +77,7 @@ function fakeSb({ user = USER, app = APP, count = 0, plan = PLAN, cv = Buffer.fr
       const b = {
         select(cols, opts) {
           if (q.op === 'select') q.opts = opts ?? null;
+          q.cols = cols;
           return b;
         },
         insert(v) {
@@ -437,6 +440,7 @@ test('check: the confirmation page records Applied with the Mark as Applied upda
   const sb = fakeSb({ row: OPEN_ROW });
   assert.deepEqual(await checkSession(sb, 900), { state: 'submitted' });
   const appUpdate = updates(sb, 'applications')[0];
+  assert.equal(appUpdate.cols, 'id, status');
   assert.deepEqual(appUpdate.values, { status: 'submitted' });
   assert.deepEqual(appUpdate.filters, [['id', 55], ['status', 'manual_apply']]);
   const closed = updates(sb).at(-1);
@@ -471,11 +475,29 @@ test('check: confirmation text counts only once the form (its CV upload) is gone
   assert.deepEqual(await checkSession(sb, 900), { state: 'submitted' });
 });
 
-test('check: if marking Applied fails, the user is told to mark it themselves', async () => {
-  world = fakeWorld({ pageUrl: 'https://job-boards.greenhouse.io/embed/job_app/confirmation', body: 'Thank you for applying.', fileInputs: 0 });
-  const sb = fakeSb({ row: OPEN_ROW, markError: { message: 'x' } });
-  assert.deepEqual(await checkSession(sb, 900), { state: 'unrecorded' });
-  assert.equal(updates(sb).at(-1).values.status, 'submitted'); // the session itself did end with a confirmation
+test('check: employer confirmation is preserved even if the tracker status is uncertain or changed (#205)', async () => {
+  const confirm = { pageUrl: 'https://job-boards.greenhouse.io/embed/job_app/confirmation', body: 'Thank you for applying.', fileInputs: 0 };
+  for (const [options, expected] of [
+    [{ app: { ...APP, status: 'dismissed' } }, 'unrecorded'],
+    [{ app: { ...APP, status: 'submitted' } }, 'submitted'],
+    [{ app: { ...APP, status: 'submitted' }, markError: new Error('dropped response') }, 'submitted'],
+    [{ markError: { message: 'no write' } }, 'unrecorded'],
+    [{ markError: new Error('dropped response'), trackerReadError: { message: 'no read' } }, 'unrecorded'],
+    [{ markedRows: [{ id: 56, status: 'submitted' }] }, 'unrecorded'],
+    [{ markedRows: [{ id: 55, status: 'dismissed' }] }, 'unrecorded']
+  ]) {
+    world = fakeWorld(confirm);
+    const sb = fakeSb({ row: OPEN_ROW, ...options });
+    assert.deepEqual(await checkSession(sb, 900), { state: expected });
+    const [write, read] = sb.log.filter((q) => q.table === 'applications');
+    assert.deepEqual(write.filters, [['id', 55], ['status', 'manual_apply']]);
+    assert.deepEqual(read.filters, [['id', 55]]);
+    assert.equal(read.cols, 'id, status');
+    assert.equal(updates(sb, 'applications').length, 1, 'never overwrite a later choice after a failed CAS');
+    assert.equal(updates(sb).at(-1).values.status, 'submitted');
+    assert.deepEqual(world.released, ['bb-1']);
+    assert.equal(world.closed, 1);
+  }
 });
 
 test('check: a failed session lookup (a 429, a blip) keeps the session open; on close it is abandoned', async () => {
@@ -526,11 +548,17 @@ test('check: switch off, too old, or provider gone all expire the session', asyn
   assert.deepEqual(await checkSession(fakeSb({ row: OPEN_ROW }), 900), { state: 'expired' });
 });
 
-test('check: a finished session is reported as is, without touching the provider', async () => {
-  const sb = fakeSb({ row: { ...OPEN_ROW, status: 'submitted' } });
-  assert.deepEqual(await checkSession(sb, 900), { state: 'submitted' });
-  assert.equal(world.calls.length, 0);
-  assert.equal(updates(sb).length, 0);
+test('check: replay independently reports current tracker status without reopening the browser (#205)', async () => {
+  for (const status of ['dismissed', 'manual_apply', 'submitted']) {
+    const row = { ...OPEN_ROW, status: 'submitted', applications: { ...OPEN_ROW.applications, status } };
+    const sb = fakeSb({ row });
+    assert.deepEqual(await checkSession(sb, 900), { state: status === 'submitted' ? 'submitted' : 'unrecorded' });
+    assert.deepEqual(world.providersAsked, []);
+    assert.deepEqual(world.calls, []);
+    assert.equal(updates(sb).length, 0);
+    assert.deepEqual(sb.log.map((q) => q.table), ['remote_apply_sessions']);
+    assert.match(sb.log[0].cols, /applications!inner\(status,/);
+  }
 });
 
 function form(fields) {

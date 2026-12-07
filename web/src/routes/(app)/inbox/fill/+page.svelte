@@ -7,6 +7,7 @@
   import { startUnlessClosed } from '$lib/remoteFillStart';
   import AnswerPanel from '$lib/components/AnswerPanel.svelte';
   import type { FormField } from '$lib/server/remoteApply/fill';
+  import type { CheckState } from '$lib/server/remoteApply/session';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
@@ -37,7 +38,7 @@
   type State =
     | { step: 'starting' }
     | ({ step: 'open' } & Open)
-    | { step: 'done'; title: string; text: string }
+    | { step: 'done'; recorded: boolean }
     | { step: 'error'; title?: string; text: string };
 
   let ui = $state<State>({ step: 'starting' });
@@ -107,12 +108,12 @@
     }
   }
 
-  async function finish(result: { state: string }) {
-    if (result.state === 'submitted') {
-      ui = { step: 'done', title: `${role.company_name} confirmed your application.`, text: 'It’s in Applied now. Nothing else to do.' };
-    } else if (result.state === 'unrecorded') {
-      ui = { step: 'done', title: `${role.company_name} confirmed your application.`, text: 'JobScanr could not record it. Go back to the role and press I applied.' };
-    } else if (result.state !== 'open') {
+  function finish(result: { state: CheckState }) {
+    if (!mounted) return;
+    if (result.state === 'submitted' || result.state === 'unrecorded') {
+      ui = { step: 'done', recorded: result.state === 'submitted' };
+    } else if (result.state !== 'open' && ui.step !== 'done') {
+      // A late poll or disconnect must not erase the employer confirmation.
       ui = { step: 'error', title: 'The session ended.', text: 'Nothing was recorded; mark the role yourself if you did apply.' };
     }
   }
@@ -208,7 +209,7 @@
       try {
         const r = await call('remotePoll', { id: String(id) });
         if (ui.step === 'open' && r.state === 'open') ui.captcha = Boolean(r.captcha);
-        else await finish(r);
+        else finish(r);
       } catch {
         // A failed poll is retried; the server closes the session after 13 minutes regardless.
       } finally {
@@ -300,8 +301,8 @@
     </div>
     {#if ui.step !== 'open'}
       <span class="status-pill">
-        <span class="dot" class:green={ui.step === 'done'} class:red={ui.step === 'error'} aria-hidden="true"></span>
-        {ui.step === 'starting' ? 'Filling…' : ui.step === 'done' ? 'Applied' : 'Didn’t open'}
+        <span class="dot" class:green={ui.step === 'done' && ui.recorded} class:red={ui.step === 'error'} aria-hidden="true"></span>
+        {ui.step === 'starting' ? 'Filling…' : ui.step === 'done' ? (ui.recorded ? 'Applied' : 'Employer confirmed') : 'Didn’t open'}
       </span>
     {/if}
   </header>
@@ -411,7 +412,7 @@
           </AnswerPanel>
           <p class="hnote">
             {ui.filled.length ? `${ui.filled.slice(0, 6).join(', ')}${ui.filled.length > 6 ? ' and more' : ''} are in. ` : ''}You press Submit in the form. When
-            {role.company_name} shows its confirmation page, this role moves to Applied by itself.
+            {role.company_name} shows its confirmation page, JobScanr tries to move this role to Applied.
           </p>
           {#if phone}
             <div class="nextbar">
@@ -424,9 +425,12 @@
   {:else if ui.step === 'done'}
     <div class="enter outcome" role="status">
       <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#3ddc97" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M8 12.5l2.8 2.8L16.5 9.5"></path></svg>
-      <h2 style="margin: 0; font-size: 26px; font-weight: 800">{ui.title}</h2>
-      <p class="lead">{ui.text}</p>
-      <div style="display: flex; gap: 10px; flex-wrap: wrap"><a class="btn btn-white" href="/inbox">Next role</a></div>
+      <h2 style="margin: 0; font-size: 26px; font-weight: 800">{role.company_name} confirmed your application.</h2>
+      <p class="lead">{ui.recorded ? 'JobScanr verified this in Applied when it checked.' : 'JobScanr couldn’t verify this in Applied. Go back to the role to check its status.'}</p>
+      <div style="display: flex; gap: 10px; flex-wrap: wrap">
+        {#if !ui.recorded}<button class="btn" type="button" onclick={back}>Back to the role</button>{/if}
+        <a class="btn btn-white" href="/inbox">Next role</a>
+      </div>
     </div>
   {:else}
     <div class="enter outcome" role="alert">
