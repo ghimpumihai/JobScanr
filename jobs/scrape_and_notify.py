@@ -224,13 +224,17 @@ async def run_pipeline(args) -> int:
 
     workday_states: dict[int, dict] = {}
     backoff: dict[str, dict] = {}
+    # False only when the read failed: this run's states then start empty, and saving them would replace the stored
+    # rows (cached listings, enrichment verdicts, last_candidate_at) of every board it scanned (#197).
+    save_board_states = True
     # A run that skips Workday must not load this state: saving its stale copy at the end would overwrite
     # whatever a Workday run stored in the meantime.
     if any(c.get("ats_platform") == "workday" for c in companies):
         try:
             workday_states = queries.get_workday_board_states()
         except Exception as e:  # first run before the schema is applied, or a read failure: scan without the cache
-            logger.warning("Could not load Workday board state, scanning without it: %s", e)
+            logger.warning("Could not load Workday board state, scanning without it (and not saving it): %s", e)
+            save_board_states = False
         try:
             backoff = queries.get_workday_pod_backoff()
         except Exception as e:
@@ -289,7 +293,7 @@ async def run_pipeline(args) -> int:
     if attempted >= MIN_ATTEMPTED_FOR_ABORT and len(failures) > attempted * FAILURE_RATE_LIMIT:
         logger.error("Failure rate too high — aborting.")
         # Still persist: a run that aborts because Workday blocked nearly everything must record the back-off.
-        _save_workday(args, jobs, workday_states, backoff, now)
+        _save_workday(args, jobs, workday_states, backoff, now, save_board_states=save_board_states)
         return 1
 
     logger.info("Fetched %d live job postings.", len(jobs))
@@ -345,7 +349,7 @@ async def run_pipeline(args) -> int:
         len(active_users),
     )
 
-    _save_workday(args, jobs, workday_states, backoff, now)
+    _save_workday(args, jobs, workday_states, backoff, now, save_board_states=save_board_states)
     if args.dry_run:
         for u in active_users:
             u_matches = user_match_map.get(u.get("id"), [])
@@ -507,8 +511,19 @@ def _clean_filters(filters: object) -> dict:
     }
 
 
-def _save_workday(args, jobs: list[dict], states: dict[int, dict], backoff: dict[str, dict], now: datetime) -> None:
-    """Persist board state and pod back-off. Failures only cost requests next run, so they never block the run."""
+def _save_workday(
+    args,
+    jobs: list[dict],
+    states: dict[int, dict],
+    backoff: dict[str, dict],
+    now: datetime,
+    *,
+    save_board_states: bool = True,
+) -> None:
+    """Persist board state and pod back-off. Failures only cost requests next run, so they never block the run.
+
+    save_board_states=False (the state could not be loaded) still saves the pod back-off, which is read separately.
+    """
     # Blocked: reached the consecutive-challenge limit, or challenged us without ever answering normally (a pod
     # hosting only a few boards never reaches the limit, but still turned us away every time).
     blocked_pods = {
@@ -522,11 +537,14 @@ def _save_workday(args, jobs: list[dict], states: dict[int, dict], backoff: dict
     if args.dry_run:
         logger.info("[dry-run] Workday board state and pod back-off not saved (%d boards).", len(states))
         return
-    _record_enrichment(jobs, states)
-    try:
-        queries.save_workday_board_states(states)
-    except Exception as e:
-        logger.warning("Could not save Workday board state: %s", e)
+    if save_board_states:
+        _record_enrichment(jobs, states)
+        try:
+            queries.save_workday_board_states(states)
+        except Exception as e:
+            logger.warning("Could not save Workday board state: %s", e)
+    else:
+        logger.warning("Workday board state was not loaded; keeping the stored rows (%d boards scanned).", len(states))
     try:
         queries.save_workday_pod_backoff(pod_upserts, pod_deletes)
     except Exception as e:
