@@ -836,6 +836,190 @@ parallelTest('writeField: a checkbox list touches only the boxes that change; a 
   await page.close();
 });
 
+// #200: the answer panel sends back an option exactly as it showed it; only the one live option shown that way, in
+// the same case, is chosen. C++, C# and C (or 3 and 3+) are one option each, never the first of a loose match.
+// A list stand-in whose options each carry their own id (data-id), so the test sees which element was clicked, not
+// just its text. Opening shows every option (data-search: none until typed); typing rebuilds the list with new
+// elements, after data-delay ms if set, reversed with data-reverse. Every option click is logged in __optionClicks.
+const OPTION_LIST = `<script>
+  window.__optionClicks = [];
+  for (const input of document.querySelectorAll('[data-options]')) {
+    const list = document.getElementById(input.getAttribute('aria-controls'));
+    const all = JSON.parse(input.dataset.options);
+    const textOf = (html) => { const d = document.createElement('div'); d.innerHTML = html; return d.textContent.toLowerCase(); };
+    const render = () => {
+      const items = all.filter(([, html]) => textOf(html).includes(input.value.toLowerCase()));
+      if (input.dataset.reverse && input.value) items.reverse();
+      list.innerHTML = '';
+      for (const [id, html] of items) {
+        const li = document.createElement('li');
+        li.setAttribute('role', 'option');
+        li.dataset.id = id;
+        li.innerHTML = html;
+        li.addEventListener('click', () => { window.__optionClicks.push(id); input.dataset.picked = id; input.value = ''; list.innerHTML = ''; });
+        list.append(li);
+      }
+    };
+    input.addEventListener('click', () => { if (!input.dataset.search) render(); });
+    input.addEventListener('input', () => (input.dataset.delay ? setTimeout(render, Number(input.dataset.delay)) : render()));
+    input.addEventListener('keydown', (e) => { if (e.key === 'Escape') list.innerHTML = ''; });
+  }
+</script>`;
+/** `options`: [id, html] pairs. */
+const optionCombo = (id, label, options, attrs = '') =>
+  `<label for="${id}">${label}</label><input id="${id}" role="combobox" aria-controls="${id}-list" ${attrs} data-options='${JSON.stringify(options).replaceAll("'", '&#39;')}'><ul id="${id}-list"></ul>`;
+const picked = (page, id) => page.$eval(`#${id}`, (el) => el.dataset.picked ?? '');
+const optionClicks = (page) => page.evaluate(() => window.__optionClicks);
+
+parallelTest('writeField (answer panel) selects the one native option whose label is exactly the answer: C++/C#/C, 3/3+, case; options re-rendered since the panel read them (#200)', async () => {
+  const blank = '<option value="">Select...</option>';
+  const page = await open(`<form>
+    <label for="lang">Language</label><select id="lang" name="lang">${blank}<option value="cpp">C++</option><option value="cs">C#</option><option value="c">C</option></select>
+    <label for="years">Years of Rust</label><select id="years" name="years">${blank}<option value="3p">3+</option><option value="3">3</option><option value="13">1-3</option></select>
+    <label for="jvm">Main language</label><select id="jvm" name="jvm">${blank}<option value="lower">java</option><option value="upper">Java</option></select>
+    <button type="submit">Submit</button></form>
+    <script>window.__changes = 0; document.addEventListener('change', () => window.__changes++);</script>`);
+  assert.deepEqual((await readFields(page)).find((f) => f.key === 'name:lang').options, ['C++', 'C#', 'C']);
+  // The form rebuilds the list after the panel read it: the answer is found by its label among the options now there.
+  await page.$eval('#lang', (s, b) => (s.innerHTML = `${b}<option value="c">C</option><option value="cpp">C++</option><option value="cs">C#</option>`), blank);
+  for (const [answer, value] of [['C#', 'cs'], ['C', 'c'], ['C++', 'cpp']]) {
+    assert.equal((await writeField(page, 'name:lang', answer)).value, answer, answer);
+    assert.equal(await page.inputValue('#lang'), value, answer);
+  }
+  for (const [answer, value] of [['3', '3'], ['3+', '3p']]) {
+    assert.equal((await writeField(page, 'name:years', answer)).value, answer, answer);
+    assert.equal(await page.inputValue('#years'), value, answer);
+  }
+  assert.equal((await writeField(page, 'name:jvm', 'Java')).value, 'Java'); // its own case, not the first "java"
+  assert.equal(await page.inputValue('#jvm'), 'upper');
+  assert.equal(await page.evaluate(() => window.__changes), 6); // one write per answer
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+parallelTest('writeField (answer panel) leaves a native select alone when the label is on two options or only in another case (#200)', async () => {
+  const page = await open(`<form>
+    <label for="lang">Language</label><select id="lang" name="lang"><option value="">Select...</option><option value="j1">Java</option><option value="j2">Java</option><option value="k">Kotlin</option></select>
+    <button type="submit">Submit</button></form>
+    <script>window.__changes = 0; document.addEventListener('change', () => window.__changes++);</script>`);
+  for (const answer of ['Java', 'java', 'JAVA', 'Kotlin ', 'Go']) {
+    assert.equal((await writeField(page, 'name:lang', answer))?.value ?? '', '', JSON.stringify(answer));
+    assert.equal(await page.inputValue('#lang'), '', JSON.stringify(answer));
+  }
+  assert.equal(await page.evaluate(() => window.__changes), 0); // nothing written, not even for a moment
+  assert.equal((await writeField(page, 'name:lang', 'Kotlin')).value, 'Kotlin'); // the one Kotlin still takes
+  assert.equal(await page.inputValue('#lang'), 'k');
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+parallelTest('writeField (answer panel) clicks the one search option shown exactly as the answer: C++/C#/C, 3/3+, the matching case even when not first (#200)', async () => {
+  const page = await open(`<form>
+    ${optionCombo('lang', 'Language', [['cpp', 'C++'], ['cs', 'C#'], ['c', 'C']])}
+    ${optionCombo('years', 'Years of Rust', [['3p', '3+'], ['3', '3']])}
+    ${optionCombo('jvm', 'Main language', [['lower', 'java'], ['upper', 'Java']])}
+    <button type="submit">Submit</button></form>${OPTION_LIST}`);
+  for (const [answer, id] of [['C#', 'cs'], ['C', 'c'], ['C++', 'cpp']]) {
+    assert.equal((await writeField(page, 'id:lang', answer, {}, 'C')).value, answer, answer);
+    assert.equal(await picked(page, 'lang'), id, answer);
+  }
+  for (const [answer, id] of [['3', '3'], ['3+', '3p']]) {
+    assert.equal((await writeField(page, 'id:years', answer, {}, '3')).value, answer, answer);
+    assert.equal(await picked(page, 'years'), id, answer);
+  }
+  assert.equal((await writeField(page, 'id:jvm', 'Java', {}, 'ja')).value, 'Java');
+  assert.equal(await picked(page, 'jvm'), 'upper');
+  assert.deepEqual(await optionClicks(page), ['cs', 'c', 'cpp', '3', '3p', 'upper']); // one click per answer, on its own option
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+parallelTest('writeField (answer panel) clicks no search option that is listed twice, only in another case, or missing (#200)', async () => {
+  const page = await open(`<form>
+    ${optionCombo('lang', 'Language', [['j1', 'Java'], ['j2', 'Java'], ['k', 'Kotlin'], ['r', 'rust']])}
+    <button type="submit">Submit</button></form>${OPTION_LIST}`);
+  for (const answer of ['Java', 'JAVA', 'Rust', 'Go']) {
+    assert.equal((await writeField(page, 'id:lang', answer, {}, ''))?.value ?? '', '', answer);
+    assert.equal(await picked(page, 'lang'), '', answer);
+    assert.equal(await page.inputValue('#lang'), '', answer); // nothing left typed
+  }
+  assert.deepEqual(await optionClicks(page), []);
+  assert.equal((await writeField(page, 'id:lang', 'Kotlin', {}, '')).value, 'Kotlin'); // the one Kotlin still takes
+  assert.deepEqual(await optionClicks(page), ['k']);
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+parallelTest('writeField (answer panel) takes a search option as searchField showed it: spaces collapsed, cut at 200 characters, punctuation kept (#200)', async () => {
+  const shared = 'Lorem ipsum dolor '.repeat(12); // 216 characters: two options that read the same up to the cut
+  const other = 'Consectetur adipiscing '.repeat(9); // cut mid-word
+  const page = await open(`<form>
+    ${optionCombo('school', 'Which university did you attend', [
+      ['ubb', 'Babeș-Bolyai University<br>Romania'],
+      ['long1', `${shared}alpha`],
+      ['long2', `${shared}beta`],
+      ['long3', `${other}gamma`],
+      ['plus', 'C++ / Go'],
+      ['plain', 'C / Go']
+    ])}
+    <button type="submit">Submit</button></form>${OPTION_LIST}`);
+  const shown = await searchField(page, 'id:school', '');
+  assert.deepEqual(shown, ['Babeș-Bolyai University Romania', shared.slice(0, 200), shared.slice(0, 200), other.slice(0, 200), 'C++ / Go', 'C / Go']);
+  const write = async (i) => (await writeField(page, 'id:school', shown[i], {}, ''))?.value ?? '';
+  assert.equal(await write(1), ''); // two options shown the same way: neither is clicked
+  assert.equal(await picked(page, 'school'), '');
+  for (const [i, id] of [[0, 'ubb'], [3, 'long3'], [5, 'plain'], [4, 'plus']]) {
+    assert.equal(await write(i), shown[i], id);
+    assert.equal(await picked(page, 'school'), id);
+  }
+  assert.deepEqual(await optionClicks(page), ['ubb', 'long3', 'plain', 'plus']);
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+parallelTest('writeField (answer panel): a dropdown with plan options clicks its exact live option, never a looser one listed first; one the live list lacks is not clicked (#200)', async () => {
+  const page = await open(`<form>
+    ${optionCombo('q5', 'Preferred language', [['cpp', 'C++'], ['cs', 'C#'], ['lower', 'java'], ['upper', 'Java']])}
+    <button type="submit">Submit</button></form>${OPTION_LIST}`);
+  const hints = { q5: ['C++', 'C#', 'java', 'Java', 'Rust'] };
+  assert.equal((await readFields(page, hints))[0].kind, 'select');
+  assert.equal((await writeField(page, 'id:q5', 'C#', hints)).value, 'C#');
+  assert.equal(await picked(page, 'q5'), 'cs');
+  assert.equal((await writeField(page, 'id:q5', 'Java', hints)).value, 'Java');
+  assert.equal(await picked(page, 'q5'), 'upper');
+  assert.equal((await writeField(page, 'id:q5', 'Rust', hints))?.value ?? '', ''); // offered by the plan, not by the form
+  assert.deepEqual(await optionClicks(page), ['cs', 'upper']);
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+test('writeField (answer panel): a search list that loads after typing, in another order, gets its exact option clicked (#200)', async () => {
+  const page = await open(`<form>
+    ${optionCombo('lang', 'Language', [['cpp', 'C++'], ['cs', 'C#'], ['c', 'C']], 'data-search="1" data-delay="150" data-reverse="1"')}
+    <button type="submit">Submit</button></form>${OPTION_LIST}`);
+  for (const [answer, id] of [['C#', 'cs'], ['C++', 'cpp'], ['C', 'c']]) {
+    assert.equal((await writeField(page, 'id:lang', answer, {}, 'C')).value, answer, answer);
+    assert.equal(await picked(page, 'lang'), id, answer);
+  }
+  assert.deepEqual(await optionClicks(page), ['cs', 'cpp', 'c']);
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
+parallelTest('fillPage keeps reusing a saved answer by the loose match: another case, or the leading word of one option (#200)', async () => {
+  const page = await open(`<form>
+    ${optionCombo('office', 'Nearest office', [['ber', 'Berlin, Germany'], ['bern', 'Bern, Switzerland']])}
+    <label for="relocate">Willing to relocate?</label><select id="relocate" name="relocate"><option value="">--</option><option value="y">Yes, happily</option><option value="n">No</option></select>
+    <button type="submit">Submit</button></form>${OPTION_LIST}`);
+  const result = await fillPage(page, null, {}, null, savedAnswers([['Nearest office', 'berlin, germany'], ['Willing to relocate?', 'yes']]));
+  assert.equal(await picked(page, 'office'), 'ber');
+  assert.equal(await page.inputValue('#relocate'), 'y');
+  assert.deepEqual(result.remembered.map((r) => r.label).sort(), ['Nearest office', 'Willing to relocate?']);
+  assert.deepEqual(result.unfilled, []);
+  assert.equal(await page.evaluate(() => window.__submitted), false);
+  await page.close();
+});
+
 // fill-fact-answers, part C: rule fixes, no AI.
 parallelTest('Palantir (Lever): the university and intended graduation year dropdowns fill; high-school questions stay empty', async () => {
   const page = await open(readFileSync(new URL('lever-1.html', FIXTURES), 'utf8'));

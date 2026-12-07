@@ -409,20 +409,23 @@ async function optionList(page: Page, el: Locator) {
  * Picks the option `choose` names among a dropdown's options, typing `typed` first for search lists (Greenhouse
  * School), or with `typeIfMissing` only when the list opens without such an option. A list that loads after typing is
  * read again until the option shows, for a bounded time. Nothing chosen: the list is closed and the field left empty.
+ * `exact` (the answer panel's pick, #200): a native option is selected by its own label, not its position, and a listed
+ * one is clicked only while exactly one option has its whole name, in the same case.
  */
 async function pickBy(
   page: Page,
   control: Control,
   choose: (labels: string[]) => number,
   typed?: string,
-  typeIfMissing = false
+  typeIfMissing = false,
+  exact = false
 ): Promise<boolean> {
   const el = byTag(page, control.index);
   if (control.tag === 'select') {
     try {
       const labels = await el.evaluate((s) => Array.from((s as HTMLSelectElement).options).map((o) => o.label), undefined, { timeout: STEP_MS });
       const index = choose(labels);
-      return index >= 0 && (await el.selectOption({ index }, { timeout: STEP_MS })).length > 0;
+      return index >= 0 && (await el.selectOption(exact ? { label: labels[index] } : { index }, { timeout: STEP_MS })).length > 0;
     } catch {
       return false;
     }
@@ -449,8 +452,12 @@ async function pickBy(
     }
     if (index < 0) throw new Error('no matching option');
     // By its text, not its position: the list may have re-rendered since it was read.
-    const wanted = labels[index].replace(/\s+/g, ' ').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    await clickOption(scope.getByRole('option', { name: new RegExp(`^${wanted}$`, 'i') }).and(page.locator('[role="option"]')).first());
+    const name = labels[index].replace(/\s+/g, ' ');
+    const byName = scope
+      .getByRole('option', exact ? { name, exact: true } : { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') })
+      .and(page.locator('[role="option"]'));
+    // Exact: no .first(), so a name now on two options is a strict-mode error and nothing is clicked.
+    await clickOption(exact ? byName : byName.first());
     return true;
   } catch {
     // Clear first: clearing reopens a typeahead's menu, which would then cover the next field (#142, live Greenhouse).
@@ -484,6 +491,17 @@ const READ_MS = 5000;
 const LABEL_MAX = 300;
 const OPTION_MAX = 200;
 const OPTIONS_MAX = 300;
+
+// How the answer panel shows an option, per widget, so its answer can be matched to the live option exactly (#200).
+/** A native option: as readAll reads it (asterisks dropped, spaces collapsed), capped. */
+const shownNative = (label: string) => label.replace(/[*✱]/g, '').replace(/\s+/g, ' ').trim().slice(0, OPTION_MAX);
+/** A listed (role=option) option: as searchField reads it (spaces collapsed, punctuation kept), capped. */
+const shownListed = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, OPTION_MAX);
+/** Index of the one label equal to `wanted`, case and punctuation included; -1 when none or several are. */
+function onlyOne(shown: string[], wanted: string): number {
+  const i = shown.indexOf(wanted);
+  return i >= 0 && shown.indexOf(wanted, i + 1) < 0 ? i : -1;
+}
 
 export const isEmpty = (value: string | string[]) => (Array.isArray(value) ? value.length === 0 : value === '');
 /** A required field with nothing in it: the answer panel's "Needs you". */
@@ -906,8 +924,9 @@ export async function fillPage(
   }
 
   // Saved answers by the same question text, on every platform (Lever and Ashby have no plan), into fields still
-  // empty. Through writeField: a dropdown or radio takes one of its own options or nothing, and every write is read
-  // back. Never equal-opportunity, files or ticks (rememberable), never the plan's essay questions. Essays, salary and
+  // empty. Through writeField's loose match (an answer saved in another case or wording still finds its option, unlike
+  // the panel's exact pick): a dropdown or radio takes one of its own options or nothing, and every write is read back.
+  // Never equal-opportunity, files or ticks (rememberable), never the plan's essay questions. Essays, salary and
   // right-to-work questions get the saved answer offered in the panel instead: the currency or country may differ.
   const memory = new Map([...saved, ...offered]);
   if (memory.size) {
@@ -924,7 +943,7 @@ export async function fillPage(
         continue;
       }
       result.planned += 1;
-      const back = choice === undefined ? null : await writeField(page, f.key, choice, hints, f.kind === 'search' ? answer : undefined);
+      const back = choice === undefined ? null : await writeAnswer(page, f.key, choice, hints, f.kind === 'search' ? answer : undefined, true);
       if (back && !isEmpty(back.value)) {
         result.filled += 1;
         result.labels.push(f.label);
@@ -1012,6 +1031,8 @@ async function findField(page: Page, key: string, hints: Record<string, string[]
  * value must be one of its options; files never). The only clicks are on the field itself, its own options
  * (`role=option`, checked by clickOption) and a radio's own label. The caller checked the page is on the
  * form host; a page that navigates away mid-write throws LeftFormError before the next write.
+ * A dropdown or search answer is an option as the panel showed it (#200): only the one live option shown exactly so,
+ * case and punctuation included, is chosen; none or several, and nothing is selected or clicked.
  */
 export async function writeField(
   page: Page,
@@ -1021,6 +1042,18 @@ export async function writeField(
   /** For a search field: what the user searched for, typed again to bring the chosen option back (Greenhouse's
    * location lookup returns nothing for an option's full text); empty: the list as it opens. */
   query?: string
+): Promise<FormField | null> {
+  return writeAnswer(page, key, value, hints, query, false);
+}
+
+/** writeField; `loose` (fillPage's saved answers only) picks a dropdown or search option by optionChoice, as before #200. */
+async function writeAnswer(
+  page: Page,
+  key: string,
+  value: string | string[],
+  hints: Record<string, string[]>,
+  query: string | undefined,
+  loose: boolean
 ): Promise<FormField | null> {
   homes.set(page, new URL(page.url()).origin);
   const found = await findField(page, key, hints);
@@ -1036,15 +1069,25 @@ export async function writeField(
       if (one === null) return null;
       ok = await setValue(page, first, { value: one });
       break;
-    case 'select':
+    case 'select': {
       if (one === null || !offered(one)) return null;
-      ok = await setValue(page, first, { value: one, option_label: one, labelOnly: true });
+      if (loose) {
+        ok = await setValue(page, first, { value: one, option_label: one, labelOnly: true });
+        break;
+      }
+      stayHome(page);
+      // A native select, or a combobox with the plan's options (typed only when its list opens without the answer).
+      const native = first.tag === 'select';
+      ok = await pickBy(page, first, (labels) => onlyOne(labels.map(native ? shownNative : shownListed), one), native ? undefined : one, true, true);
       break;
-    case 'search':
+    }
+    case 'search': {
       if (!one?.trim()) return null;
       stayHome(page);
-      ok = await pickBy(page, first, (labels) => optionChoice(labels, one), query === undefined ? one : query.trim() || undefined);
+      const choose = loose ? (labels: string[]) => optionChoice(labels, one) : (labels: string[]) => onlyOne(labels.map(shownListed), one);
+      ok = await pickBy(page, first, choose, query === undefined ? one : query.trim() || undefined, false, !loose);
       break;
+    }
     case 'radio': {
       if (one === null || !offered(one)) return null;
       stayHome(page);
@@ -1093,8 +1136,7 @@ export async function searchField(page: Page, key: string, text: string, hints: 
     const { options } = await optionList(page, el);
     if (text) await el.pressSequentially(text, { timeout: ACTION_MS });
     await options.first().waitFor({ state: 'visible', timeout: STEP_MS }).catch(() => {});
-    const labels = (await options.allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()).filter(Boolean);
-    return labels.slice(0, OPTIONS_MAX).map((t) => t.slice(0, OPTION_MAX));
+    return (await options.allInnerTexts()).map(shownListed).filter(Boolean).slice(0, OPTIONS_MAX);
   } catch {
     return [];
   } finally {
