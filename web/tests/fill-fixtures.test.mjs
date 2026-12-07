@@ -1070,6 +1070,44 @@ test('locationChoice: the city, narrowed by the rest of the location; never a gu
   assert.equal(locationChoice(['Bucharest, Romania'], ''), -1);
 });
 
+test('locationChoice: even the only qualified city must agree with the profile qualifiers', () => {
+  const profile = 'London, Ontario, Canada';
+  assert.equal(locationChoice(['London, England, United Kingdom'], profile), -1);
+  assert.equal(locationChoice(['London, Ontarioville, Canada'], profile), -1); // qualifiers are whole words
+  assert.equal(locationChoice(['London, Ontario, Canada'], profile), 0);
+  assert.equal(locationChoice(['London'], profile), 0); // bare city offers no conflicting information
+  assert.equal(locationChoice(['London, Ontario, Canada'], 'London'), 0); // no profile qualifiers to check
+});
+
+test('locationChoice: qualifiers are matched only after the city, never inside it', () => {
+  const profile = 'Kansas City, Kansas, United States';
+  assert.equal(locationChoice(['Kansas City, Missouri, United States'], profile), -1); // "Kansas" is only in the city
+  const both = ['Kansas City, Missouri, United States', 'Kansas City, Kansas, United States'];
+  assert.equal(locationChoice(both, profile), 1);
+  assert.equal(locationChoice(both, 'Kansas City, Missouri, United States'), 0);
+});
+
+test('a location lookup leaves a sole conflicting city for review, but still picks matching or bare cities', async () => {
+  const profile = { location: 'London, Ontario, Canada' };
+  const scenarios = [
+    ['London, England, United Kingdom', ''],
+    ['London, Ontario, Canada', 'London, Ontario, Canada'],
+    ['London', 'London']
+  ];
+  for (const [option, wanted] of scenarios) {
+    const page = await open(`<form>${combo('candidate-location', 'Location (City)', [option], true)}<button type="submit">Submit</button></form>${TYPEAHEAD}`);
+    try {
+      const result = await fillPage(page, null, profile, null);
+      assert.equal(await page.$eval('#candidate-location', (el) => el.dataset.picked ?? ''), wanted, option);
+      assert.equal(result.unfilled.includes('Location (City)'), !wanted);
+      assert.equal(await page.inputValue('#candidate-location'), '');
+      assert.equal(await page.evaluate(() => window.__submitted), false);
+    } finally {
+      await page.close();
+    }
+  }
+});
+
 test('a location lookup searches the city and picks the one matching option, or none (Greenhouse "Location (City)")', async () => {
   const options = ['London, England, United Kingdom', 'London, Ontario, Canada', 'Londonderry, Northern Ireland, United Kingdom'];
   for (const [location, wanted] of [['London, United Kingdom', options[0]], ['London, UK', '']]) {
