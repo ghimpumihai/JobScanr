@@ -15,3 +15,7 @@ job selection is unchanged. No branch protection rules have changed.
 
 Run the routing tests locally with `python -m pytest tests/test_ci_scope.py`. When something becomes a cross-language
 input, make its path use the full scope and add an example to the routing tests. New unknown paths already run everything.
+
+## Maintaining the classifier
+
+When adding or moving tests or fixtures, check `scripts/ci_scope.py` in the same PR. If a new path or shared dependency is not covered by the existing rule, update the classifier and add a routing case to `tests/test_ci_scope.py`. Include the test, fixtures, configuration and inputs from the other stack. If the current rule already covers them, say so in the PR rather than adding a redundant rule. Use full CI when the dependencies are unclear.
