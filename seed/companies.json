@@ -6205,8 +6205,8 @@
   },
   {
     "company_name": "DriveWealth",
-    "career_url": "https://job-boards.greenhouse.io/drivewealth",
-    "ats_platform": "greenhouse",
+    "career_url": "https://jobs.ashbyhq.com/drivewealth",
+    "ats_platform": "ashby",
     "ats_identifier": "drivewealth"
   },
   {
@@ -8731,8 +8731,8 @@
   },
   {
     "company_name": "Gravie",
-    "career_url": "https://jobs.lever.co/gravie",
-    "ats_platform": "lever",
+    "career_url": "https://jobs.ashbyhq.com/gravie",
+    "ats_platform": "ashby",
     "ats_identifier": "gravie"
   },
   {
@@ -11260,12 +11260,6 @@
     "career_url": "https://jobs.ashbyhq.com/leland",
     "ats_platform": "ashby",
     "ats_identifier": "leland"
-  },
-  {
-    "company_name": "Lendable",
-    "career_url": "https://jobs.ashbyhq.com/lendable",
-    "ats_platform": "ashby",
-    "ats_identifier": "lendable"
   },
   {
     "company_name": "Lendbuzz",
