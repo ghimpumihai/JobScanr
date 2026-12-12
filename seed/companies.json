@@ -12954,12 +12954,6 @@
     "ats_identifier": "moss"
   },
   {
-    "company_name": "Moss & Associates",
-    "career_url": "https://mosscm.wd1.myworkdayjobs.com/moss_careers",
-    "ats_platform": "workday",
-    "ats_identifier": "mosscm|wd1|moss_careers"
-  },
-  {
     "company_name": "Motorola Solutions",
     "career_url": "https://motorolasolutions.wd5.myworkdayjobs.com/Careers",
     "ats_platform": "workday",
@@ -20995,9 +20989,9 @@
   },
   {
     "company_name": "Western Union",
-    "career_url": "https://westernunion.wd5.myworkdayjobs.com/WesternUnionJobs",
-    "ats_platform": "workday",
-    "ats_identifier": "westernunion|wd5|WesternUnionJobs"
+    "career_url": "https://job-boards.greenhouse.io/westernunion",
+    "ats_platform": "greenhouse",
+    "ats_identifier": "westernunion"
   },
   {
     "company_name": "Westlake",
