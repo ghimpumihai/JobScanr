@@ -11304,12 +11304,6 @@
     "ats_identifier": "level99"
   },
   {
-    "company_name": "Levels Technologies",
-    "career_url": "https://jobs.ashbyhq.com/levels",
-    "ats_platform": "ashby",
-    "ats_identifier": "levels"
-  },
-  {
     "company_name": "Levi Strauss & Co.",
     "career_url": "https://levistraussandco.wd5.myworkdayjobs.com/external",
     "ats_platform": "workday",
@@ -11659,9 +11653,9 @@
   },
   {
     "company_name": "Lucid Bots",
-    "career_url": "https://job-boards.greenhouse.io/lucidbots",
-    "ats_platform": "greenhouse",
-    "ats_identifier": "lucidbots"
+    "career_url": "https://jobs.ashbyhq.com/lucid-bots",
+    "ats_platform": "ashby",
+    "ats_identifier": "lucid-bots"
   },
   {
     "company_name": "Lucid Computing",
