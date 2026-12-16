@@ -11659,9 +11659,9 @@
   },
   {
     "company_name": "Lucid Bots",
-    "career_url": "https://job-boards.greenhouse.io/lucidbots",
-    "ats_platform": "greenhouse",
-    "ats_identifier": "lucidbots"
+    "career_url": "https://jobs.ashbyhq.com/lucid-bots",
+    "ats_platform": "ashby",
+    "ats_identifier": "lucid-bots"
   },
   {
     "company_name": "Lucid Computing",
@@ -21352,12 +21352,6 @@
     "career_url": "https://xenergy.wd5.myworkdayjobs.com/X-energyUS",
     "ats_platform": "workday",
     "ats_identifier": "xenergy|wd5|X-energyUS"
-  },
-  {
-    "company_name": "xAI",
-    "career_url": "https://job-boards.greenhouse.io/xai",
-    "ats_platform": "greenhouse",
-    "ats_identifier": "xai"
   },
   {
     "company_name": "Xaira Therapeutics",
