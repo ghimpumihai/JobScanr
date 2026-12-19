@@ -5173,9 +5173,9 @@
   },
   {
     "company_name": "Corvus Robotics",
-    "career_url": "https://jobs.ashbyhq.com/corvus-robotics",
-    "ats_platform": "ashby",
-    "ats_identifier": "corvus-robotics"
+    "career_url": "https://job-boards.greenhouse.io/corvusrobotics",
+    "ats_platform": "greenhouse",
+    "ats_identifier": "corvusrobotics"
   },
   {
     "company_name": "CoStar Group",
@@ -6028,12 +6028,6 @@
     "career_url": "https://jobs.ashbyhq.com/ditto",
     "ats_platform": "ashby",
     "ats_identifier": "ditto"
-  },
-  {
-    "company_name": "Ditto AI",
-    "career_url": "https://jobs.ashbyhq.com/dittoai",
-    "ats_platform": "ashby",
-    "ats_identifier": "dittoai"
   },
   {
     "company_name": "Diversified Automation",
@@ -11302,12 +11296,6 @@
     "career_url": "https://jobs.lever.co/level99",
     "ats_platform": "lever",
     "ats_identifier": "level99"
-  },
-  {
-    "company_name": "Levels Technologies",
-    "career_url": "https://jobs.ashbyhq.com/levels",
-    "ats_platform": "ashby",
-    "ats_identifier": "levels"
   },
   {
     "company_name": "Levi Strauss & Co.",
