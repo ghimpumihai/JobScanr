@@ -15378,12 +15378,6 @@
     "ats_identifier": "printpack|wd1|printpackcareers"
   },
   {
-    "company_name": "Prisma",
-    "career_url": "https://boards.greenhouse.io/prisma",
-    "ats_platform": "greenhouse",
-    "ats_identifier": "prisma"
-  },
-  {
     "company_name": "Prismic",
     "career_url": "https://jobs.lever.co/prismic",
     "ats_platform": "lever",
