@@ -13,7 +13,7 @@ dependencies = [
     "psycopg[binary,pool]==3.3.4",
     "python-dotenv==1.2.3",
     "ddgs==9.16.0",
-    "pypdf==7.1.1",
+    "pypdf==7.2.0",
 ]
 
 [project.optional-dependencies]
