@@ -7135,9 +7135,9 @@
   },
   {
     "company_name": "F. Schumacher & Co.",
-    "career_url": "https://job-boards.greenhouse.io/fschumacherco",
-    "ats_platform": "greenhouse",
-    "ats_identifier": "fschumacherco"
+    "career_url": "https://schumacher.wd1.myworkdayjobs.com/corporate-careers",
+    "ats_platform": "workday",
+    "ats_identifier": "schumacher|wd1|corporate-careers"
   },
   {
     "company_name": "F5",
